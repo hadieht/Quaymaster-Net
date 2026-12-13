@@ -143,10 +143,18 @@ public static class DockerDependencyInjection
             var hostServicesCollection = new ServiceCollection();
 
             // Copy shared services that are needed
-            hostServicesCollection.AddSingleton(config);
+            var hostSafety = config.HostSafety[name];
+            var hostConfig = config with
+            {
+                ReadOnly = hostSafety.ReadOnly,
+                ManagedScope = hostSafety.ManagedScope,
+                VisibleScope = hostSafety.VisibleScope,
+                ProtectedNames = hostSafety.ProtectedNames,
+                SelfContainer = hostSafety.SelfContainer
+            };
+            hostServicesCollection.AddSingleton(hostConfig);
             hostServicesCollection.AddSingleton(config.Sse);
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Scrubber>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<SafetyPolicy>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IComposeCli>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<ISelfProbe>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IHostProbe>());
@@ -157,7 +165,6 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IIgnoreStore>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IAuditReader>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunEnvironment>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IMutationGateway>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IOperationManager>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Func<IRecreator>>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<INotificationStore>());
@@ -219,11 +226,12 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton(engine);
 
             // Per-host safety policy (same options but per-host guard)
-            var safetyPolicy = new SafetyPolicy(new SafetyOptions(config.ReadOnly, config.ManagedScope, config.VisibleScope, config.ProtectedNames));
+            var safetyPolicy = new SafetyPolicy(new SafetyOptions(hostSafety.ReadOnly, hostSafety.ManagedScope, hostSafety.VisibleScope, hostSafety.ProtectedNames));
             hostServicesCollection.AddSingleton(safetyPolicy);
 
             // Per-host Docker bootstrap (self-detection, Docker root, mount roots)
             hostServicesCollection.AddSingleton<DockerBootstrap>();
+            hostServicesCollection.AddSingleton<IMutationGateway, MutationGateway>();
             hostServicesCollection.AddSingleton<IStackFiles>(sp =>
             {
                 var bootstrap = sp.GetRequiredService<DockerBootstrap>();

@@ -54,7 +54,7 @@ public static partial class QmConfigLoader
         ArgumentNullException.ThrowIfNull(files);
         var problems = new List<string>();
         var known = new HashSet<string>(KnownNames, StringComparer.Ordinal);
-        foreach (var key in variables.Keys.Where(k => k.StartsWith("QM_", StringComparison.Ordinal) && !known.Contains(k)).Order(StringComparer.Ordinal))
+        foreach (var key in variables.Keys.Where(k => k.StartsWith("QM_", StringComparison.Ordinal) && !known.Contains(k) && !HostSafetyVariableRegex().IsMatch(k)).Order(StringComparer.Ordinal))
         {
             problems.Add($"{key}: unknown variable (typo?)");
         }
@@ -279,6 +279,28 @@ public static partial class QmConfigLoader
             problems.Add("No Docker hosts configured (set QM_HOSTS or QM_DOCKER_SOCKET)");
         }
 
+        var hostSafety = new Dictionary<string, HostSafetyConfig>(StringComparer.Ordinal);
+        foreach (var (hostName, _) in hosts)
+        {
+            var prefix = $"QM_HOST_{hostName.ToUpperInvariant()}_";
+            hostSafety[hostName] = new HostSafetyConfig(
+                env.Bool(prefix + "READ_ONLY", readOnly),
+                env.List(prefix + "MANAGED_SCOPE") is { Length: > 0 } managedOverride ? managedOverride : managedScope,
+                env.List(prefix + "VISIBLE_SCOPE") is { Length: > 0 } visibleOverride ? visibleOverride : visibleScope,
+                env.List(prefix + "PROTECTED") is { Length: > 0 } protectedOverride ? protectedOverride : protectedNames,
+                env.Str(prefix + "SELF_CONTAINER") ?? env.Str("QM_SELF_CONTAINER"));
+        }
+
+        foreach (var key in variables.Keys.Where(k => HostSafetyVariableRegex().IsMatch(k)))
+        {
+            var match = HostSafetyVariableRegex().Match(key);
+            var configuredHost = match.Groups[1].Value;
+            if (!hosts.Keys.Any(host => string.Equals(host, configuredHost, StringComparison.OrdinalIgnoreCase)))
+            {
+                problems.Add($"{key}: host name is not configured in QM_HOSTS");
+            }
+        }
+
         if (problems.Count > 0 || secretKey is null)
         {
             throw new ConfigurationException(problems);
@@ -295,6 +317,7 @@ public static partial class QmConfigLoader
             SecretKey = secretKey,
             Admin = adminUser is null ? null : new AdminBootstrap(adminUser, adminHash, adminFile),
             Hosts = hosts.ToFrozenDictionary(StringComparer.Ordinal),
+            HostSafety = hostSafety.ToFrozenDictionary(StringComparer.Ordinal),
             DefaultHost = defaultHost ?? "local",
             DockerSocket = hosts.TryGetValue("local", out var localSocket) ? localSocket : hosts.Values.FirstOrDefault() ?? "/var/run/docker.sock",
             DockerBin = env.Str("QM_DOCKER_BIN") ?? "docker",
@@ -411,6 +434,9 @@ public static partial class QmConfigLoader
         var max = ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
         return int.TryParse(value[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var prefix) && prefix <= max;
     }
+
+    [GeneratedRegex("^QM_HOST_([A-Z0-9_-]+)_(SELF_CONTAINER|PROTECTED|MANAGED_SCOPE|VISIBLE_SCOPE|READ_ONLY)$")]
+    private static partial Regex HostSafetyVariableRegex();
 
     [GeneratedRegex("^[0-9a-fA-F]+$")]
     private static partial Regex HexRegex();
