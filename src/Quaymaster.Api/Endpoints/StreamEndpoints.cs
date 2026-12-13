@@ -61,12 +61,14 @@ public static class StreamEndpoints
             return new SseResult(conn);
         });
 
-        logs.MapGet("/stream/logs/{reference}", async (HttpContext http, string reference, [FromServices] ISseHub hub, [FromServices] IContainerService containers) =>
+        logs.MapGet("/stream/logs/{reference}", async (HttpContext http, string reference, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
             var tail = q.NumberInRange("tail", 0, 2000, 100) ?? 100;
             var timestamps = q.Enum("timestamps", "true", "false");
             q.ThrowIfInvalid();
+            var containers = resolver.GetServices(hostName).Containers;
 
             // resolve first so 404/400 are reported as normal JSON errors, before the stream is opened
             var container = await containers.ResolveAsync(reference, http.RequestAborted);

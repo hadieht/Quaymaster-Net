@@ -236,7 +236,7 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton<IStackFiles>(sp =>
             {
                 var bootstrap = sp.GetRequiredService<DockerBootstrap>();
-                return new StackFiles(config, () => bootstrap.DockerRoot, () => bootstrap.MountRoots);
+                return new StackFiles(hostConfig, () => bootstrap.DockerRoot, () => bootstrap.MountRoots);
             });
 
             // Per-host application services
@@ -298,6 +298,7 @@ public static class DockerDependencyInjection
                 Endpoint = endpoint,
                 Engine = hostProvider.GetRequiredService<DockerEngineAdapter>(),
                 SafetyPolicy = safetyPolicy,
+                SelfContainerId = hostSafety.SelfContainer,
                 MountRoots = hostProvider.GetRequiredService<IStackFiles>().AllowedRoots
             };
 

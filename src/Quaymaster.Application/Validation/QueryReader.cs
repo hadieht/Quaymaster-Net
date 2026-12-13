@@ -27,12 +27,13 @@ public sealed class QueryReader(Func<string, string?> get)
         }
 
         var hosts = resolver.GetHosts();
-        if (!hosts.ContainsKey(raw))
+        var configuredHost = hosts.Keys.FirstOrDefault(name => string.Equals(name, raw, StringComparison.OrdinalIgnoreCase));
+        if (configuredHost is null)
         {
             throw AppException.BadRequest($"Unknown host: {raw}");
         }
 
-        return raw;
+        return configuredHost;
     }
 
     public int? NumberInRange(string name, int min, int max, int? defaultValue = null) => Number(name, min, max, defaultValue, integer: true) is { } v ? (int)v : null;
