@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Quaymaster.Api.Http;
+using Quaymaster.Application.Abstractions;
+using Quaymaster.Application.Configuration;
 using Quaymaster.Application.Docker;
 using Quaymaster.Application.Errors;
 using Quaymaster.Application.Events;
@@ -24,31 +26,37 @@ public static class StreamEndpoints
         ArgumentNullException.ThrowIfNull(api);
         var logs = api.MapGroup(string.Empty).RequireCapability(Capability.Logs);
 
-        api.MapGet("/stream/events", async (HttpContext http, [FromServices] ISseHub hub, [FromServices] IEventQueries events, [FromServices] Application.Streaming.Broadcaster<DockerEventRecord> feed) =>
+        api.MapGet("/stream/events", async (HttpContext http, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
             var sinceId = q.Number64InRange("sinceId", 0, long.MaxValue);
             q.ThrowIfInvalid();
+            var services = resolver.GetServices(hostName);
             var conn = hub.Open(http.RequireAuth());
             if (sinceId is { } since)
             {
-                var replay = await events.ListAsync(new EventQuery(200, null, since), http.RequestAborted);
+                var replay = await services.EventQueries.ListAsync(new EventQuery(200, null, since), http.RequestAborted);
                 foreach (var e in replay.Reverse())
                 {
                     conn.Send("docker-event", e);
                 }
             }
 
-            var sub = feed.Subscribe(e => conn.Send("docker-event", e));
+            var sub = services.EventFeed.Subscribe(e => conn.Send("docker-event", e));
             conn.OnClose(sub.Dispose);
             return new SseResult(conn);
         });
 
-        api.MapGet("/stream/stats", (HttpContext http, [FromServices] ISseHub hub, [FromServices] IStatsSampler stats, [FromServices] Application.Streaming.Broadcaster<StatsSampleEvent> feed) =>
+        api.MapGet("/stream/stats", (HttpContext http, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
+            var services = resolver.GetServices(hostName);
             var conn = hub.Open(http.RequireAuth());
-            conn.Send("snapshot", stats.Latest());
-            var sub = feed.Subscribe(e => conn.Send("stats", e));
+            conn.Send("snapshot", services.StatsSampler.Latest());
+            var sub = services.StatsFeed.Subscribe(e => conn.Send("stats", e));
             conn.OnClose(sub.Dispose);
             return new SseResult(conn);
         });
