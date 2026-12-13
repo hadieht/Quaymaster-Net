@@ -9,7 +9,7 @@ public sealed record NewOperation(string Id, string Kind, string Target, string 
 
 public interface IOperationStore
 {
-    Task CreateAsync(NewOperation operation, CancellationToken ct);
+    Task CreateAsync(string host, NewOperation operation, CancellationToken ct);
 
     /// <summary>Appends output, keeping only the newest 256 KiB.</summary>
     Task AppendOutputAsync(string id, string text, CancellationToken ct);
@@ -18,7 +18,7 @@ public interface IOperationStore
 
     Task<OperationInfoDto?> GetAsync(string id, CancellationToken ct);
 
-    Task<IReadOnlyList<OperationInfoDto>> ListAsync(int limit, CancellationToken ct);
+    Task<IReadOnlyList<OperationInfoDto>> ListAsync(string? host, int limit, CancellationToken ct);
 
     /// <summary>Startup: operations left <c>running</c> by a crash are marked failed/interrupted (never resumed).</summary>
     Task<int> MarkInterruptedAsync(CancellationToken ct);
@@ -141,7 +141,7 @@ public sealed partial class OperationManager(IOperationStore store, Scrubber scr
 
         try
         {
-            await _store.CreateAsync(new NewOperation(id, operation.Kind, operation.Target, operation.Actor, operation.Params, operation.ComposeVersion), ct);
+            await _store.CreateAsync(operation.LockKey, new NewOperation(id, operation.Kind, operation.Target, operation.Actor, operation.Params, operation.ComposeVersion), ct);
         }
         catch
         {
@@ -205,7 +205,7 @@ public sealed partial class OperationManager(IOperationStore store, Scrubber scr
 
     public Task<OperationInfoDto?> GetAsync(string id, CancellationToken ct) => _store.GetAsync(id, ct);
 
-    public Task<IReadOnlyList<OperationInfoDto>> ListAsync(int limit, CancellationToken ct) => _store.ListAsync(limit, ct);
+    public Task<IReadOnlyList<OperationInfoDto>> ListAsync(int limit, CancellationToken ct) => _store.ListAsync(null, limit, ct);
 
     public async Task<IDisposable?> SubscribeAsync(string id, Action<OperationEvent> handler, CancellationToken ct)
     {

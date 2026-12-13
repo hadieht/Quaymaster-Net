@@ -53,7 +53,16 @@ internal sealed class DockerHttp : IDisposable
     {
         ArgumentNullException.ThrowIfNull(target);
         var m = System.Text.RegularExpressions.Regex.Match(target, @"^tcp://([^:/]+):(\d{1,5})$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-        return m.Success ? $"{m.Groups[1].Value}:{m.Groups[2].Value}" : null;
+        if (m.Success)
+        {
+            return $"{m.Groups[1].Value}:{m.Groups[2].Value}";
+        }
+        var m2 = System.Text.RegularExpressions.Regex.Match(target, @"^docker://([^:/]+):(\d{1,5})$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        if (m2.Success)
+        {
+            return $"{m2.Groups[1].Value}:{m2.Groups[2].Value}";
+        }
+        return null;
     }
 
     private string Url(string path) => ApiPrefix is null ? path : $"/{ApiPrefix}{path}";

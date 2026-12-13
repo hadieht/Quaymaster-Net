@@ -26,11 +26,11 @@ internal sealed class DockerEngineAdapter : IDockerEngine, IDockerCommands, IDis
     private DockerClient? _client;
     private EngineVersion? _version;
 
-    public DockerEngineAdapter(QmConfig config)
+    public DockerEngineAdapter(string endpoint)
     {
-        ArgumentNullException.ThrowIfNull(config);
-        _socket = config.DockerSocket;
-        _http = new DockerHttp(_socket);
+        ArgumentNullException.ThrowIfNull(endpoint);
+        _socket = endpoint;
+        _http = new DockerHttp(endpoint);
     }
 
     // ---- connection / version ---------------------------------------------------------------------------------------

@@ -24,6 +24,9 @@ using Quaymaster.Infrastructure.Hosting;
 using Quaymaster.Infrastructure.Host;
 using Quaymaster.Infrastructure.Persistence.Repositories;
 using Quaymaster.Infrastructure.Streaming;
+using Quaymaster.Infrastructure.Registry;
+using Quaymaster.Infrastructure.Notifications;
+using Quaymaster.Infrastructure.Security;
 
 namespace Quaymaster.Infrastructure;
 
@@ -40,15 +43,13 @@ public static class DockerDependencyInjection
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(config);
 
+        // Shared services (not per-host)
         services.AddSingleton<Scrubber>();
         services.AddSingleton(new SafetyPolicy(new SafetyOptions(config.ReadOnly, config.ManagedScope, config.VisibleScope, config.ProtectedNames)));
         services.AddSingleton<Broadcaster<DockerEventRecord>>();
         services.AddSingleton<Broadcaster<StatsSampleEvent>>();
 
-        // adapters (fakeable seams)
-        services.AddSingleton<DockerEngineAdapter>();
-        services.AddSingleton<IDockerEngine>(sp => sp.GetRequiredService<DockerEngineAdapter>());
-        services.AddSingleton<IDockerCommands>(sp => sp.GetRequiredService<DockerEngineAdapter>());
+        // Shared adapters (fakeable seams)
         services.AddSingleton<IComposeCli, ComposeCli>();
         services.AddSingleton<ISelfProbe, SelfProbe>();
         services.AddSingleton<IHostProbe>(_ => new HostProbe());
@@ -59,7 +60,7 @@ public static class DockerDependencyInjection
             return new StackFiles(config, () => bootstrap.DockerRoot, () => bootstrap.MountRoots);
         });
 
-        // persistence
+        // Shared persistence
         services.AddSingleton<IEventStore, EventStore>();
         services.AddSingleton<IStatsStore, StatsStore>();
         services.AddSingleton<IOperationStore, OperationStore>();
@@ -68,23 +69,15 @@ public static class DockerDependencyInjection
         services.AddSingleton<IAuditReader, AuditReader>();
         services.AddSingleton<IRunEnvironment, RunEnvironment>();
 
-        // application services
+        // Shared application services
         services.AddSingleton<IMutationGateway, MutationGateway>();
         services.AddSingleton<IIgnoreList, IgnoreList>();
         services.AddSingleton<IOperationManager, OperationManager>();
         services.AddSingleton<IIgnoreService, IgnoreService>();
         services.AddSingleton<Func<IRecreator>>(sp => () => sp.GetRequiredService<IRecreator>());
-        services.AddSingleton<IContainerService, ContainerService>();
-        services.AddSingleton<ComposeService>();
-        services.AddSingleton<IComposeService>(sp => sp.GetRequiredService<ComposeService>());
-        services.AddSingleton<IRecreator>(sp => sp.GetRequiredService<ComposeService>());
-        services.AddSingleton<IContainerQueries, ContainerQueries>();
-        services.AddSingleton<IDiskUsageService, DiskUsageService>();
-        services.AddSingleton<IInventoryService, InventoryService>();
         services.AddSingleton<IEventQueries, EventQueries>();
-        services.AddSingleton<IEventStreamStatus>(sp => sp.GetRequiredService<EventWatcher>());
-        services.AddSingleton<ISystemService, SystemService>();
-        // notifications (T5): the sink the monitors / maintenance engine emit into is the real dispatcher
+
+        // Notifications (T5): the sink the monitors / maintenance engine emit into is the real dispatcher
         services.AddSingleton<INotificationStore, Quaymaster.Infrastructure.Persistence.Repositories.NotificationStore>();
         services.AddSingleton<INotificationTransport, Quaymaster.Infrastructure.Notifications.OutboundHttpTransport>();
         services.AddSingleton<NotificationService>();
@@ -92,7 +85,7 @@ public static class DockerDependencyInjection
         services.AddSingleton<INotificationSink>(sp => sp.GetRequiredService<NotificationService>());
         services.AddSingleton<IQMBackgroundTask, NotificationWorker>();
 
-        // updates, image / volume / network removal, storage cleanup, registry credentials (T3)
+        // Updates, image / volume / network removal, storage cleanup, registry credentials (T3)
         services.AddSingleton<ISecretBox>(_ => new Quaymaster.Infrastructure.Security.SecretBox(config.SecretKey.Bytes));
         services.AddSingleton<IImageChecksStore, ImageChecksStore>();
         services.AddSingleton<IStagedStore, StagedStore>();
@@ -111,7 +104,7 @@ public static class DockerDependencyInjection
         services.AddSingleton<IImageCleanupService, ImageCleanupService>();
         services.AddSingleton<IStorageCleanupService, StorageCleanupService>();
 
-        // maintenance configuration + dry-run planner (T4a)
+        // Maintenance configuration + dry-run planner (T4a)
         services.AddSingleton<IPolicyStore, PolicyStore>();
         services.AddSingleton<IWindowStore, WindowStore>();
         services.AddSingleton<IScheduleStore, ScheduleStore>();
@@ -123,7 +116,7 @@ public static class DockerDependencyInjection
         services.AddSingleton<ScheduleService>();
         services.AddSingleton<IPlanService, PlannerService>();
 
-        // run lifecycle: executor, approval, rollback, restore, crash recovery (T4b)
+        // Run lifecycle: executor, approval, rollback, restore, crash recovery (T4b)
         services.AddSingleton<IMaintenanceGate, MaintenanceGate>();
         services.AddSingleton<IRunEnvironment, RunEnvironment>();
         services.AddSingleton<IHttpProbe, HttpStatusProbe>();
@@ -136,16 +129,10 @@ public static class DockerDependencyInjection
         services.AddSingleton<IStandaloneService, StandaloneExecutor>();
         services.AddSingleton<Application.Streaming.IMaintenanceStreamFeed, Application.Streaming.MaintenanceStreamFeed>();
 
-        // background collectors
-        services.AddSingleton<EventWatcher>();
-        services.AddSingleton<IQMBackgroundTask>(sp => sp.GetRequiredService<EventWatcher>());
-        services.AddSingleton<StatsSampler>();
-        services.AddSingleton<IStatsSampler>(sp => sp.GetRequiredService<StatsSampler>());
-        services.AddSingleton<IQMBackgroundTask>(sp => sp.GetRequiredService<StatsSampler>());
+        // Background collectors (shared, host-aware)
         services.AddSingleton<Monitors>();
         services.AddSingleton<MaintenanceMonitor>();
         services.AddSingleton<IMonitorEvaluator>(sp => sp.GetRequiredService<MaintenanceMonitor>());
-        services.AddSingleton<IQMBackgroundTask>(sp => sp.GetRequiredService<MaintenanceMonitor>());
         services.AddSingleton<IMonitorSettingsService>(sp => sp.GetRequiredService<Monitors>());
         services.AddSingleton<IQMBackgroundTask>(sp => sp.GetRequiredService<Monitors>());
         services.AddSingleton<IQMBackgroundTask, RetentionTask>();
@@ -156,9 +143,231 @@ public static class DockerDependencyInjection
         services.AddSingleton<ISseHub>(sp => sp.GetRequiredService<SseHub>());
         services.AddSingleton<IStreamCounter>(sp => sp.GetRequiredService<SseHub>());
 
+        // Build per-host services
+        var hostConfigs = new Dictionary<string, HostConfig>();
+        var hostServices = new Dictionary<string, HostServices>();
+
+        foreach (var (name, endpoint) in config.Hosts)
+        {
+            // Create a scoped service provider for this host
+            var hostServicesCollection = new ServiceCollection();
+
+            // Copy shared services that are needed
+            hostServicesCollection.AddSingleton(config);
+            hostServicesCollection.AddSingleton(config.Sse);
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Scrubber>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<SafetyPolicy>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Broadcaster<DockerEventRecord>>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Broadcaster<StatsSampleEvent>>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IComposeCli>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<ISelfProbe>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IHostProbe>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<DockerBootstrap>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStackFiles>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IEventStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStatsStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IOperationStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IKvStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IIgnoreStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IAuditReader>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunEnvironment>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IMutationGateway>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IIgnoreList>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IOperationManager>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IIgnoreService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Func<IRecreator>>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IEventQueries>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<INotificationStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<INotificationTransport>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<NotificationService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<INotificationService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<INotificationSink>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<ISecretBox>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IImageChecksStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStagedStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRollbackStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IQuarantineStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRegistryCredentialStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRegistryClient>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IQuarantineService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IImageOps>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IUpdateService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IPullService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRegistryCredentialService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IDfMeasurer>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IReclaimMeasurer>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IComposeOwnershipProvider>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IImageCleanupService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStorageCleanupService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IPolicyStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IWindowStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IScheduleStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunStore>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IProbeVerifier>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<PolicyService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IPolicyResolver>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<WindowService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<ScheduleService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IPlanService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IMaintenanceGate>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunEnvironment>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IHttpProbe>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<HealthTimings>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<HealthGate>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<RunHooks>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunExecutor>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunRecoveryService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStandaloneService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Application.Streaming.IMaintenanceStreamFeed>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Monitors>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<MaintenanceMonitor>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IMonitorEvaluator>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IMonitorSettingsService>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<SseHub>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<ISseHub>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStreamCounter>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<TimeProvider>());
+
+            // Per-host engine adapter
+            var engine = new DockerEngineAdapter(endpoint);
+            hostServicesCollection.AddSingleton<IDockerEngine>(engine);
+            hostServicesCollection.AddSingleton<IDockerCommands>(engine);
+            hostServicesCollection.AddSingleton(engine);
+
+            // Per-host safety policy (same options but per-host guard)
+            var safetyPolicy = new SafetyPolicy(new SafetyOptions(config.ReadOnly, config.ManagedScope, config.VisibleScope, config.ProtectedNames));
+            hostServicesCollection.AddSingleton(safetyPolicy);
+
+            // Per-host application services
+            hostServicesCollection.AddSingleton<IContainerService, ContainerService>();
+            hostServicesCollection.AddSingleton<ComposeService>();
+            hostServicesCollection.AddSingleton<IComposeService>(sp => sp.GetRequiredService<ComposeService>());
+            hostServicesCollection.AddSingleton<IRecreator>(sp => sp.GetRequiredService<ComposeService>());
+            hostServicesCollection.AddSingleton<IContainerQueries, ContainerQueries>();
+            hostServicesCollection.AddSingleton<IDiskUsageService, DiskUsageService>();
+            hostServicesCollection.AddSingleton<IInventoryService, InventoryService>();
+            hostServicesCollection.AddSingleton<ISystemService, SystemService>();
+
+            // Per-host background tasks
+            hostServicesCollection.AddSingleton<EventWatcher>();
+            hostServicesCollection.AddSingleton<IQMBackgroundTask>(sp => sp.GetRequiredService<EventWatcher>());
+
+            hostServicesCollection.AddSingleton<StatsSampler>();
+            hostServicesCollection.AddSingleton<IStatsSampler>(sp => sp.GetRequiredService<StatsSampler>());
+            hostServicesCollection.AddSingleton<IQMBackgroundTask>(sp => sp.GetRequiredService<StatsSampler>());
+
+            // Build the host service provider
+            var hostProvider = hostServicesCollection.BuildServiceProvider();
+
+            // Get the services
+            var hostConfig = new HostConfig
+            {
+                Name = name,
+                Endpoint = endpoint,
+                Engine = hostProvider.GetRequiredService<DockerEngineAdapter>(),
+                SafetyPolicy = safetyPolicy,
+                MountRoots = hostProvider.GetRequiredService<IStackFiles>().AllowedRoots
+            };
+
+            var hostSvc = new HostServices
+            {
+                Containers = hostProvider.GetRequiredService<IContainerService>(),
+                Compose = hostProvider.GetRequiredService<IComposeService>(),
+                Inventory = hostProvider.GetRequiredService<IInventoryService>(),
+                DiskUsage = hostProvider.GetRequiredService<IDiskUsageService>(),
+                StatsSampler = hostProvider.GetRequiredService<IStatsSampler>(),
+                ImageOps = hostProvider.GetRequiredService<IImageOps>(),
+                UpdateService = hostProvider.GetRequiredService<IUpdateService>(),
+                ImageCleanup = hostProvider.GetRequiredService<IImageCleanupService>(),
+                StorageCleanup = hostProvider.GetRequiredService<IStorageCleanupService>(),
+                Queries = hostProvider.GetRequiredService<IContainerQueries>(),
+                EventQueries = hostProvider.GetRequiredService<IEventQueries>(),
+                System = hostProvider.GetRequiredService<ISystemService>()
+            };
+
+            hostConfigs[name] = hostConfig;
+            hostServices[name] = hostSvc;
+        }
+
+        // Register the aggregate context
+        services.AddSingleton(new QmContext
+        {
+            Config = config,
+            Hosts = hostConfigs,
+            HostServices = hostServices,
+            DefaultHost = config.DefaultHost
+        });
+
+        // Register helper to get host-scoped services
+        services.AddSingleton<IHostServiceResolver, HostServiceResolver>();
+
+        // Register per-host background tasks with the main host
+        foreach (var (name, hostConfig) in hostConfigs)
+        {
+            services.AddSingleton<IQMBackgroundTask>(sp =>
+            {
+                var resolver = sp.GetRequiredService<IHostServiceResolver>();
+                return new HostBackgroundTask(name, resolver);
+            });
+        }
+
         // after StartupInitializer (database first)
         services.AddHostedService<DockerStartupService>();
 
         return services;
     }
+}
+
+/// <summary>
+/// Resolves per-host services from the aggregate context.
+/// </summary>
+public interface IHostServiceResolver
+{
+    HostConfig GetHost(string name);
+    HostServices GetServices(string name);
+    IReadOnlyDictionary<string, HostConfig> GetHosts();
+    string DefaultHost { get; }
+}
+
+/// <summary>
+/// Background task that runs per-host background services.
+/// </summary>
+public sealed class HostBackgroundTask : IQMBackgroundTask
+{
+    private readonly string _hostName;
+    private readonly IHostServiceResolver _resolver;
+
+    public HostBackgroundTask(string hostName, IHostServiceResolver resolver)
+    {
+        _hostName = hostName;
+        _resolver = resolver;
+    }
+
+    public string Name => $"host-background:{_hostName}";
+
+    public async Task RunAsync(CancellationToken stoppingToken)
+    {
+        // The actual per-host background tasks (EventWatcher, StatsSampler) are registered separately
+        // This task just ensures the host is tracked
+        await Task.Delay(Timeout.Infinite, stoppingToken);
+    }
+}
+
+public sealed class HostServiceResolver : IHostServiceResolver
+{
+    private readonly QmContext _context;
+
+    public HostServiceResolver(QmContext context)
+    {
+        _context = context;
+    }
+
+    public HostConfig GetHost(string name) => _context.Hosts[name];
+
+    public HostServices GetServices(string name) => _context.HostServices[name];
+
+    public IReadOnlyDictionary<string, HostConfig> GetHosts() => _context.Hosts;
+
+    public string DefaultHost => _context.DefaultHost;
 }

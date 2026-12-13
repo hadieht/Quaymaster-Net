@@ -1,3 +1,6 @@
+using System.Collections.Frozen;
+using System.IO;
+
 namespace Quaymaster.Application.Configuration;
 
 /// <summary>
@@ -20,7 +23,12 @@ public sealed record QmConfig
     public required SecretKey SecretKey { get; init; }
     public required AdminBootstrap? Admin { get; init; }
 
-    // --- Docker
+    // --- Docker (multi-host)
+    /// <summary>Map of host name -> endpoint (unix:///path, tcp://host:port, docker://host:port).</summary>
+    public required FrozenDictionary<string, string> Hosts { get; init; }
+    /// <summary>Default host name to use when not specified. First host in QM_HOSTS, or 'local' in single-host mode.</summary>
+    public required string DefaultHost { get; init; }
+    /// <summary>Legacy single-host socket (backward compatibility). Ignored when Hosts is non-empty.</summary>
     public required string DockerSocket { get; init; }
     public required string DockerBin { get; init; }
     public required string? DockerRootMount { get; init; }

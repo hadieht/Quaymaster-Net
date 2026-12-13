@@ -20,6 +20,7 @@ public sealed record Sample(StatsPoint Point, long CpuTotalNs);
 
 /// <summary>One finished (or in-flight) minute of samples, exactly the stats_rollups columns.</summary>
 public sealed record RollupRow(
+    string Host,
     string ContainerId,
     long Minute,
     string Name,
@@ -86,7 +87,8 @@ public sealed class MinuteAccumulator(long minute, string name, Sample first)
         _last = s;
     }
 
-    public RollupRow ToRow(string containerId) => new(
+    public RollupRow ToRow(string host, string containerId) => new(
+        host,
         containerId,
         Minute,
         Name,

@@ -40,7 +40,11 @@ internal sealed partial class DockerStartupService(
             Log.RunsInterrupted(log, runsInterrupted);
         }
 
-        await ignore.RefreshAsync(cancellationToken, force: true);
+        foreach (var host in config.Hosts.Keys)
+        {
+            await ignore.RefreshAsync(host, cancellationToken, force: true);
+        }
+
         if (!config.DisableBackground)
         {
             _ = Task.Run(async () =>
@@ -77,7 +81,10 @@ internal sealed partial class DockerStartupService(
 }
 
 /// <summary>Retention for the event history (QM_EVENT_RETENTION_DAYS) and stats roll-ups (QM_STATS_RETENTION_HOURS).</summary>
-internal sealed class RetentionTask(IEventStore events, IStatsStore stats, QmConfig config, TimeProvider time) : IQMBackgroundTask
+internal sealed class RetentionTask(
+    IHostServiceResolver resolver,
+    QmConfig config,
+    TimeProvider time) : IQMBackgroundTask
 {
     public string Name => "retention";
 
@@ -94,7 +101,11 @@ internal sealed class RetentionTask(IEventStore events, IStatsStore stats, QmCon
     internal async Task RunOnceAsync(CancellationToken ct)
     {
         var now = time.GetUtcNow();
-        _ = await events.PruneAsync(now.AddDays(-config.EventRetentionDays).ToUnixTimeMilliseconds(), ct);
-        _ = await stats.PruneAsync(now.AddHours(-config.Stats.RetentionHours).ToUnixTimeMilliseconds() / 60_000, ct);
+        foreach (var host in config.Hosts.Keys)
+        {
+            var services = resolver.GetServices(host);
+            _ = await services.EventQueries.PruneAsync(host, now.AddDays(-config.EventRetentionDays).ToUnixTimeMilliseconds(), ct);
+            _ = await services.StatsSampler.PruneAsync(now.AddHours(-config.Stats.RetentionHours).ToUnixTimeMilliseconds() / 60_000, ct);
+        }
     }
 }

@@ -116,8 +116,10 @@ public static class WebApiEndpoints
         });
 
         // Host-wide container resource history (1-minute roll-ups, summed over all containers; long windows are bucketed).
-        api.MapGet("/stats/overview", async (HttpContext http, IStatsStore store, TimeProvider time) =>
+        api.MapGet("/stats/overview", async (HttpContext http, IHostServiceResolver resolver, QmConfig config, TimeProvider time) =>
         {
+            var host = http.Request.Query["host"].FirstOrDefault() ?? config.DefaultHost;
+            var services = resolver.GetServices(host);
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             const int maxMinutes = 30 * 24 * 60; // = the QM_STATS_RETENTION_HOURS ceiling (720 h)
             var minutes = q.NumberInRange("minutes", 5, maxMinutes, 60) ?? 60;
@@ -134,7 +136,7 @@ public static class WebApiEndpoints
             }
 
             var aggregator = new OverviewAggregator();
-            await foreach (var row in store.StreamAsync(since, until, http.RequestAborted))
+            await foreach (var row in services.StatsSampler.StreamAsync(since, until, http.RequestAborted))
             {
                 aggregator.Add(row);
             }

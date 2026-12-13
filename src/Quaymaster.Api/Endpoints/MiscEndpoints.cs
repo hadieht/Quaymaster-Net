@@ -1,5 +1,7 @@
 using FluentValidation;
 using Quaymaster.Api.Http;
+using Quaymaster.Application.Abstractions;
+using Quaymaster.Application.Configuration;
 using Quaymaster.Application.Docker;
 using Quaymaster.Application.Errors;
 using Quaymaster.Application.Events;
@@ -7,26 +9,31 @@ using Quaymaster.Application.Monitoring;
 using Quaymaster.Application.Operations;
 using Quaymaster.Application.Validation;
 using Quaymaster.Domain.Identity;
+using Quaymaster.Infrastructure;
 
 namespace Quaymaster.Api.Endpoints;
 
 /// <summary><c>/events</c>, <c>/audit</c> (admin), <c>/operations</c> and <c>/monitors/settings</c>.</summary>
 public static class MiscEndpoints
 {
+    private static string GetHost(HttpContext http, QmConfig config) =>
+        http.Request.Query["host"].FirstOrDefault() ?? config.DefaultHost;
+
     public static void Map(RouteGroupBuilder api)
     {
         ArgumentNullException.ThrowIfNull(api);
         var admin = api.MapGroup(string.Empty).RequireCapability(Capability.Write);
 
-        api.MapGet("/events", async (HttpContext http, IEventQueries events) =>
+        api.MapGet("/events", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
+            var services = resolver.GetServices(GetHost(http, config));
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var limit = q.NumberInRange("limit", 1, 500, 100) ?? 100;
             var beforeId = q.Number64InRange("beforeId", 1, long.MaxValue);
             var container = q.Text("container", 64, FullIdPattern);
             var project = q.Text("project", 100);
             q.ThrowIfInvalid();
-            return new EventsDto(await events.ListAsync(new EventQuery(limit, beforeId, null, container, project), http.RequestAborted));
+            return new EventsDto(await services.EventQueries.ListAsync(new EventQuery(limit, beforeId, null, container, project, GetHost(http, config)), http.RequestAborted));
         });
 
         // The audit log is admin-only and has no write/update/delete API.
@@ -41,37 +48,41 @@ public static class MiscEndpoints
             return new AuditListDto(await audit.ListAsync(new AuditQuery(limit, beforeId, action, actor), http.RequestAborted));
         });
 
-        api.MapGet("/operations", async (HttpContext http, IOperationManager operations) =>
-            new OperationsDto(await operations.ListAsync(50, http.RequestAborted)));
+        api.MapGet("/operations", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
+            new OperationsDto(await resolver.GetServices(GetHost(http, config)).Operations.ListAsync(50, http.RequestAborted)));
 
-        api.MapGet("/operations/{id}", async (HttpContext http, string id, IOperationManager operations) =>
-            await operations.GetAsync(id, http.RequestAborted) ?? throw AppException.NotFound("Operation"));
+        api.MapGet("/operations/{id}", async (HttpContext http, string id, IHostServiceResolver resolver, QmConfig config) =>
+            await resolver.GetServices(GetHost(http, config)).Operations.GetAsync(id, http.RequestAborted) ?? throw AppException.NotFound("Operation"));
 
         // "Stop monitoring" list (admin). Never touches Docker or files.
-        admin.MapGet("/ignored", (IIgnoreService ignored) => ignored.List());
+        admin.MapGet("/ignored", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
+            resolver.GetServices(GetHost(http, config)).Ignore.List());
 
-        admin.MapPost("/ignored", async (HttpContext http, IValidator<IgnoreRequest> validator, IIgnoreService ignored) =>
+        admin.MapPost("/ignored", async (HttpContext http, IValidator<IgnoreRequest> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
             var body = await StrictJsonBody.ReadAsync(http, validator);
-            return Results.Json(await ignored.IgnoreAsync(body, http.ActorOf(), http.RequestAborted), statusCode: StatusCodes.Status201Created);
+            var host = GetHost(http, config);
+            return Results.Json(await resolver.GetServices(host).Ignore.IgnoreAsync(host, body, http.ActorOf(), http.RequestAborted), statusCode: StatusCodes.Status201Created);
         });
 
-        admin.MapDelete("/ignored/{id}", async (HttpContext http, string id, IIgnoreService ignored) =>
+        admin.MapDelete("/ignored/{id}", async (HttpContext http, string id, IHostServiceResolver resolver, QmConfig config) =>
         {
             if (!long.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) || n <= 0)
             {
                 throw AppException.BadRequest("Invalid id");
             }
 
-            return await ignored.RestoreAsync(n, http.ActorOf(), http.RequestAborted);
+            var host = GetHost(http, config);
+            return await resolver.GetServices(host).Ignore.RestoreAsync(host, n, http.ActorOf(), http.RequestAborted);
         });
 
-        api.MapGet("/monitors/settings", (HttpContext http, IMonitorSettingsService monitors) => monitors.GetAsync(http.RequestAborted));
+        api.MapGet("/monitors/settings", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
+            resolver.GetServices(GetHost(http, config)).Monitors.GetAsync(http.RequestAborted));
 
-        admin.MapPut("/monitors/settings", async (HttpContext http, IValidator<MonitorSettingsRequest> validator, IMonitorSettingsService monitors) =>
+        admin.MapPut("/monitors/settings", async (HttpContext http, IValidator<MonitorSettingsRequest> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
             var body = await StrictJsonBody.ReadAsync(http, validator);
-            return await monitors.SaveAsync(body.ToDto(), http.ActorOf(), http.RequestAborted);
+            return await resolver.GetServices(GetHost(http, config)).Monitors.SaveAsync(body.ToDto(), http.ActorOf(), http.RequestAborted);
         });
     }
 
