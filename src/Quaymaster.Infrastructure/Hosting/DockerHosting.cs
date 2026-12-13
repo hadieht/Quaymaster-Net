@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Quaymaster.Application.Abstractions;
 using Quaymaster.Application.Background;
 using Quaymaster.Application.Configuration;
 using Quaymaster.Application.Docker;
@@ -7,21 +8,21 @@ using Quaymaster.Application.Maintenance;
 using Quaymaster.Application.Errors;
 using Quaymaster.Application.Operations;
 using Quaymaster.Application.Safety;
+using Quaymaster.Infrastructure;
 using Quaymaster.Infrastructure.Streaming;
 
 namespace Quaymaster.Infrastructure.Hosting;
 
 /// <summary>
 /// Runs after the database is ready: operations a crash left <c>running</c> are marked interrupted (never resumed), the
-/// ignore list is loaded, and the Docker bootstrap (version, self-detection) is attempted without blocking start-up - a
+/// Docker bootstrap (version, self-detection) is attempted without blocking start-up - a
 /// daemon that is down must not stop Quaymaster (reads then answer <c>docker_unavailable</c>). On stop, running operations
 /// get a grace period and live streams are closed.
 /// </summary>
 internal sealed partial class DockerStartupService(
     IOperationManager operations,
-    IIgnoreList ignore,
     IRunRecoveryService runRecovery,
-    DockerBootstrap bootstrap,
+    IHostServiceResolver resolver,
     SseHub hub,
     QmConfig config,
     ILogger<DockerStartupService> log) : IHostedService
@@ -40,24 +41,41 @@ internal sealed partial class DockerStartupService(
             Log.RunsInterrupted(log, runsInterrupted);
         }
 
-        foreach (var host in config.Hosts.Keys)
-        {
-            await ignore.RefreshAsync(host, cancellationToken, force: true);
-        }
+        // Ignore lists are now per-host and loaded on demand via RefreshAsync in IgnoreList.
+        // No need to pre-load them here.
 
         if (!config.DisableBackground)
         {
-            _ = Task.Run(async () =>
+            // Run bootstrap for each host
+            foreach (var hostName in config.Hosts.Keys)
             {
-                try
+                var hostConfig = resolver.GetHost(hostName);
+                _ = Task.Run(async () =>
                 {
-                    await bootstrap.EnsureReadyAsync(CancellationToken.None);
-                }
-                catch (AppException e)
-                {
-                    Log.DockerNotReady(log, e.Message);
-                }
-            }, CancellationToken.None);
+                    try
+                    {
+                        var hostProvider = resolver.GetHostProvider(hostName);
+                        var bootstrap = hostProvider.GetRequiredService<DockerBootstrap>();
+                        await bootstrap.EnsureReadyAsync(CancellationToken.None);
+                        
+                        // Update HostConfig with self-detection results
+                        var safetyPolicy = hostConfig.SafetyPolicy;
+                        var self = safetyPolicy.Self;
+                        if (self.ContainerId is not null)
+                        {
+                            hostConfig.SelfContainerId = self.ContainerId;
+                        }
+                        if (self.Project is not null)
+                        {
+                            hostConfig.SelfProject = self.Project;
+                        }
+                    }
+                    catch (AppException e)
+                    {
+                        Log.DockerNotReady(log, $"Host {hostName}: {e.Message}");
+                    }
+                }, CancellationToken.None);
+            }
         }
     }
 

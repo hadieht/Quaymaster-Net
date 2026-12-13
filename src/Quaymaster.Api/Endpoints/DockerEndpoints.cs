@@ -28,39 +28,37 @@ public static partial class DockerEndpoints
         MapInventory(api);
     }
 
-    private static string GetHost(HttpContext http, QmConfig config) =>
-        http.Request.Query["host"].FirstOrDefault() ?? config.DefaultHost;
-
-    private static HostServices GetHostServices(HttpContext http, IHostServiceResolver resolver, QmConfig config)
-    {
-        var hostName = GetHost(http, config);
-        return resolver.GetServices(hostName);
-    }
-
     private static void MapSystem(RouteGroupBuilder api)
     {
         api.MapGet("/system/mode", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.System.Mode();
         });
 
         api.MapGet("/system/health", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var hostName = GetHost(http, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
             var services = resolver.GetServices(hostName);
             return await services.System.HealthAsync(http.RequestAborted);
         });
 
         api.MapGet("/system/info", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return await services.System.InfoAsync(http.RequestAborted);
         });
 
         api.MapGet("/system/host", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return await services.System.HostAsync(http.RequestAborted);
         });
 
@@ -103,7 +101,9 @@ public static partial class DockerEndpoints
 
         api.MapGet("/system/df", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             var refresh = http.Request.Query["refresh"].FirstOrDefault() == "1";
             var usage = await services.DiskUsage.GetAsync(refresh, http.RequestAborted);
             return new DiskUsageResponseDto(usage, usage is null);
@@ -114,20 +114,25 @@ public static partial class DockerEndpoints
     {
         api.MapGet("/containers", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Queries.ListAsync(http.RequestAborted);
         });
 
         api.MapGet("/containers/{reference}", (HttpContext http, string reference, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Containers.InspectAsync(reference, http.RequestAborted);
         });
 
         logs.MapGet("/containers/{reference}/logs", async (HttpContext http, string reference, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             var tail = q.NumberInRange("tail", 1, 5000);
             var since = q.Number64InRange("since", 0, long.MaxValue);
             var timestamps = q.Enum("timestamps", "true", "false");
@@ -137,15 +142,18 @@ public static partial class DockerEndpoints
 
         api.MapGet("/containers/{reference}/stats", async (HttpContext http, string reference, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             var c = await services.Containers.ResolveAsync(reference, http.RequestAborted);
             return new { points = services.StatsSampler.History(c.Id) };
         });
 
         api.MapGet("/containers/{reference}/stats/history", async (HttpContext http, string reference, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             const int maxMinutes = 30 * 24 * 60; // = the QM_STATS_RETENTION_HOURS ceiling (720 h)
             var minutes = q.NumberInRange("minutes", 1, maxMinutes, 60) ?? 60;
             var bucket = q.NumberInRange("bucket", 1, 1440);
@@ -153,7 +161,6 @@ public static partial class DockerEndpoints
             var untilParam = q.Number64InRange("until", 0, long.MaxValue);
             q.ThrowIfInvalid();
             var c = await services.Containers.ResolveAsync(reference, http.RequestAborted);
-            var hostName = GetHost(http, config);
             var nowMinute = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 60_000;
             var until = untilParam ?? nowMinute;
             var since = sinceParam ?? (until - minutes);
@@ -172,7 +179,9 @@ public static partial class DockerEndpoints
 
         admin.MapPost("/containers/{reference}/actions/{action}", async (HttpContext http, string reference, string action, IValidator<ActionRequest> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             if (!ContainerService.Actions.Contains(action, StringComparer.Ordinal))
             {
                 throw AppException.BadRequest($"Unknown action \"{action}\"");
@@ -190,19 +199,25 @@ public static partial class DockerEndpoints
     {
         api.MapGet("/compose/projects", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Compose.DiscoverAsync(false, http.RequestAborted);
         });
 
         api.MapGet("/compose/projects/{name}", (HttpContext http, string name, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Compose.DetailAsync(ProjectName(name), http.RequestAborted);
         });
 
         api.MapGet("/compose/projects/{name}/graph", async (HttpContext http, string name, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             var d = await services.Compose.DetailAsync(ProjectName(name), http.RequestAborted);
             return new ComposeGraphDto(d.Graph, d.NamespaceProviders);
         });
@@ -210,20 +225,26 @@ public static partial class DockerEndpoints
         // Redacted resolved configuration (secrets are masked server-side; there is no reveal API).
         api.MapGet("/compose/projects/{name}/config", (HttpContext http, string name, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Compose.ConfigViewAsync(ProjectName(name), http.RequestAborted);
         });
 
         // `docker compose config --quiet` plus path-policy checks. Read-only.
         api.MapGet("/compose/projects/{name}/validate", (HttpContext http, string name, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Compose.ValidateAsync(ProjectName(name), http.RequestAborted);
         });
 
         admin.MapPost("/compose/projects/{name}/actions/{action}", async (HttpContext http, string name, string action, IValidator<ComposeActionRequest> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             if (!ComposeService.Actions.Contains(action, StringComparer.Ordinal))
             {
                 throw AppException.BadRequest($"Unknown action \"{action}\"");
@@ -239,37 +260,49 @@ public static partial class DockerEndpoints
     {
         api.MapGet("/images", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Inventory.ListImagesAsync(http.RequestAborted);
         });
 
         api.MapGet("/images/{reference}", (HttpContext http, string reference, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Inventory.InspectImageAsync(Uri.UnescapeDataString(reference), http.RequestAborted);
         });
 
         api.MapGet("/volumes", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Inventory.ListVolumesAsync(http.RequestAborted);
         });
 
         api.MapGet("/volumes/{name}", (HttpContext http, string name, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Inventory.InspectVolumeAsync(name, http.RequestAborted);
         });
 
         api.MapGet("/networks", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Inventory.ListNetworksAsync(http.RequestAborted);
         });
 
         api.MapGet("/networks/{reference}", (HttpContext http, string reference, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var services = GetHostServices(http, resolver, config);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            var services = resolver.GetServices(hostName);
             return services.Inventory.InspectNetworkAsync(reference, http.RequestAborted);
         });
     }

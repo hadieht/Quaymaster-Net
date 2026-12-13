@@ -5,9 +5,24 @@ using Quaymaster.Application.Events;
 using Quaymaster.Application.Stats;
 using Quaymaster.Application.Updates;
 using Quaymaster.Application.Storage;
+using Quaymaster.Application.Streaming;
+using Quaymaster.Application.Background;
+using Quaymaster.Application.Monitoring;
 using Quaymaster.Domain.Safety;
 
 namespace Quaymaster.Application.Abstractions;
+
+/// <summary>
+/// Resolves per-host services from the aggregate context.
+/// </summary>
+public interface IHostServiceResolver
+{
+    HostConfig GetHost(string name);
+    HostServices GetServices(string name);
+    IServiceProvider GetHostProvider(string name);
+    IReadOnlyDictionary<string, HostConfig> GetHosts();
+    string DefaultHost { get; }
+}
 
 /// <summary>
 /// Configuration and connection for a single Docker host.
@@ -40,6 +55,13 @@ public sealed class HostServices
     public required IContainerQueries Queries { get; init; }
     public required IEventQueries EventQueries { get; init; }
     public required ISystemService System { get; init; }
+    public required IIgnoreService Ignore { get; init; }
+    public required IMonitorSettingsService Monitors { get; init; }
+    public required Broadcaster<DockerEventRecord> EventFeed { get; init; }
+    public required Broadcaster<StatsSampleEvent> StatsFeed { get; init; }
+
+    /// <summary>Background tasks to run for this host (EventWatcher, StatsSampler).</summary>
+    public required IReadOnlyList<IQMBackgroundTask> BackgroundTasks { get; init; }
 }
 
 /// <summary>
@@ -50,5 +72,6 @@ public sealed class QmContext
     public required QmConfig Config { get; init; }
     public required Dictionary<string, HostConfig> Hosts { get; init; }
     public required Dictionary<string, HostServices> HostServices { get; init; }
+    public required Dictionary<string, IServiceProvider> HostProviders { get; init; }
     public required string DefaultHost { get; init; }
 }

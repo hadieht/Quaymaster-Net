@@ -46,19 +46,11 @@ public static class DockerDependencyInjection
         // Shared services (not per-host)
         services.AddSingleton<Scrubber>();
         services.AddSingleton(new SafetyPolicy(new SafetyOptions(config.ReadOnly, config.ManagedScope, config.VisibleScope, config.ProtectedNames)));
-        services.AddSingleton<Broadcaster<DockerEventRecord>>();
-        services.AddSingleton<Broadcaster<StatsSampleEvent>>();
 
         // Shared adapters (fakeable seams)
         services.AddSingleton<IComposeCli, ComposeCli>();
         services.AddSingleton<ISelfProbe, SelfProbe>();
         services.AddSingleton<IHostProbe>(_ => new HostProbe());
-        services.AddSingleton<DockerBootstrap>();
-        services.AddSingleton<IStackFiles>(sp =>
-        {
-            var bootstrap = sp.GetRequiredService<DockerBootstrap>();
-            return new StackFiles(config, () => bootstrap.DockerRoot, () => bootstrap.MountRoots);
-        });
 
         // Shared persistence
         services.AddSingleton<IEventStore, EventStore>();
@@ -71,11 +63,8 @@ public static class DockerDependencyInjection
 
         // Shared application services
         services.AddSingleton<IMutationGateway, MutationGateway>();
-        services.AddSingleton<IIgnoreList, IgnoreList>();
         services.AddSingleton<IOperationManager, OperationManager>();
-        services.AddSingleton<IIgnoreService, IgnoreService>();
         services.AddSingleton<Func<IRecreator>>(sp => () => sp.GetRequiredService<IRecreator>());
-        services.AddSingleton<IEventQueries, EventQueries>();
 
         // Notifications (T5): the sink the monitors / maintenance engine emit into is the real dispatcher
         services.AddSingleton<INotificationStore, Quaymaster.Infrastructure.Persistence.Repositories.NotificationStore>();
@@ -146,6 +135,7 @@ public static class DockerDependencyInjection
         // Build per-host services
         var hostConfigs = new Dictionary<string, HostConfig>();
         var hostServices = new Dictionary<string, HostServices>();
+        var hostProviders = new Dictionary<string, IServiceProvider>();
 
         foreach (var (name, endpoint) in config.Hosts)
         {
@@ -157,13 +147,9 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton(config.Sse);
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Scrubber>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<SafetyPolicy>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Broadcaster<DockerEventRecord>>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Broadcaster<StatsSampleEvent>>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IComposeCli>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<ISelfProbe>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IHostProbe>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<DockerBootstrap>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStackFiles>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IEventStore>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStatsStore>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IOperationStore>());
@@ -172,11 +158,8 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IAuditReader>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunEnvironment>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IMutationGateway>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IIgnoreList>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IOperationManager>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IIgnoreService>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Func<IRecreator>>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IEventQueries>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<INotificationStore>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<INotificationTransport>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<NotificationService>());
@@ -239,6 +222,14 @@ public static class DockerDependencyInjection
             var safetyPolicy = new SafetyPolicy(new SafetyOptions(config.ReadOnly, config.ManagedScope, config.VisibleScope, config.ProtectedNames));
             hostServicesCollection.AddSingleton(safetyPolicy);
 
+            // Per-host Docker bootstrap (self-detection, Docker root, mount roots)
+            hostServicesCollection.AddSingleton<DockerBootstrap>();
+            hostServicesCollection.AddSingleton<IStackFiles>(sp =>
+            {
+                var bootstrap = sp.GetRequiredService<DockerBootstrap>();
+                return new StackFiles(config, () => bootstrap.DockerRoot, () => bootstrap.MountRoots);
+            });
+
             // Per-host application services
             hostServicesCollection.AddSingleton<IContainerService, ContainerService>();
             hostServicesCollection.AddSingleton<ComposeService>();
@@ -249,16 +240,39 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton<IInventoryService, InventoryService>();
             hostServicesCollection.AddSingleton<ISystemService, SystemService>();
 
-            // Per-host background tasks
-            hostServicesCollection.AddSingleton<EventWatcher>();
-            hostServicesCollection.AddSingleton<IQMBackgroundTask>(sp => sp.GetRequiredService<EventWatcher>());
+            // Per-host ignore list and service (each host gets its own instance with isolated cache)
+            hostServicesCollection.AddSingleton<IIgnoreList, IgnoreList>();
+            hostServicesCollection.AddSingleton<IIgnoreService, IgnoreService>();
 
+            // Per-host EventQueries (needs host name for ignore list filtering)
+            hostServicesCollection.AddSingleton<IEventQueries>(sp => new EventQueries(
+                sp.GetRequiredService<IEventStore>(),
+                sp.GetRequiredService<IStatsStore>(),
+                sp.GetRequiredService<IIgnoreList>(),
+                name));
+
+            hostServicesCollection.AddSingleton<Monitors>();
+            hostServicesCollection.AddSingleton<IMonitorSettingsService>(sp => sp.GetRequiredService<Monitors>());
+
+            // Per-host broadcasters (for SSE feeds)
+            hostServicesCollection.AddSingleton<Broadcaster<DockerEventRecord>>();
+            hostServicesCollection.AddSingleton<Broadcaster<StatsSampleEvent>>();
+
+            // Per-host background tasks (registered but NOT as IQMBackgroundTask in host container)
+            hostServicesCollection.AddSingleton<EventWatcher>();
             hostServicesCollection.AddSingleton<StatsSampler>();
             hostServicesCollection.AddSingleton<IStatsSampler>(sp => sp.GetRequiredService<StatsSampler>());
-            hostServicesCollection.AddSingleton<IQMBackgroundTask>(sp => sp.GetRequiredService<StatsSampler>());
 
             // Build the host service provider
             var hostProvider = hostServicesCollection.BuildServiceProvider();
+            hostProviders[name] = hostProvider;
+
+            // Get the background tasks for this host
+            var backgroundTasks = new List<IQMBackgroundTask>
+            {
+                hostProvider.GetRequiredService<EventWatcher>(),
+                hostProvider.GetRequiredService<StatsSampler>()
+            };
 
             // Get the services
             var hostConfig = new HostConfig
@@ -283,7 +297,12 @@ public static class DockerDependencyInjection
                 StorageCleanup = hostProvider.GetRequiredService<IStorageCleanupService>(),
                 Queries = hostProvider.GetRequiredService<IContainerQueries>(),
                 EventQueries = hostProvider.GetRequiredService<IEventQueries>(),
-                System = hostProvider.GetRequiredService<ISystemService>()
+                System = hostProvider.GetRequiredService<ISystemService>(),
+                Ignore = hostProvider.GetRequiredService<IIgnoreService>(),
+                Monitors = hostProvider.GetRequiredService<IMonitorSettingsService>(),
+                EventFeed = hostProvider.GetRequiredService<Broadcaster<DockerEventRecord>>(),
+                StatsFeed = hostProvider.GetRequiredService<Broadcaster<StatsSampleEvent>>(),
+                BackgroundTasks = backgroundTasks
             };
 
             hostConfigs[name] = hostConfig;
@@ -296,6 +315,7 @@ public static class DockerDependencyInjection
             Config = config,
             Hosts = hostConfigs,
             HostServices = hostServices,
+            HostProviders = hostProviders,
             DefaultHost = config.DefaultHost
         });
 
@@ -320,17 +340,6 @@ public static class DockerDependencyInjection
 }
 
 /// <summary>
-/// Resolves per-host services from the aggregate context.
-/// </summary>
-public interface IHostServiceResolver
-{
-    HostConfig GetHost(string name);
-    HostServices GetServices(string name);
-    IReadOnlyDictionary<string, HostConfig> GetHosts();
-    string DefaultHost { get; }
-}
-
-/// <summary>
 /// Background task that runs per-host background services.
 /// </summary>
 public sealed class HostBackgroundTask : IQMBackgroundTask
@@ -348,9 +357,9 @@ public sealed class HostBackgroundTask : IQMBackgroundTask
 
     public async Task RunAsync(CancellationToken stoppingToken)
     {
-        // The actual per-host background tasks (EventWatcher, StatsSampler) are registered separately
-        // This task just ensures the host is tracked
-        await Task.Delay(Timeout.Infinite, stoppingToken);
+        var services = _resolver.GetServices(_hostName);
+        var tasks = services.BackgroundTasks.Select(t => t.RunAsync(stoppingToken));
+        await Task.WhenAll(tasks);
     }
 }
 
@@ -366,6 +375,8 @@ public sealed class HostServiceResolver : IHostServiceResolver
     public HostConfig GetHost(string name) => _context.Hosts[name];
 
     public HostServices GetServices(string name) => _context.HostServices[name];
+
+    public IServiceProvider GetHostProvider(string name) => _context.HostProviders[name];
 
     public IReadOnlyDictionary<string, HostConfig> GetHosts() => _context.Hosts;
 
