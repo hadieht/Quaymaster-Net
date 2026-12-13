@@ -163,11 +163,11 @@ public sealed class SystemAndContainerReadTests : IAsyncLifetime
         {
             foreach (var id in new[] { "a", "b" })
             {
-                rows.Add(new Quaymaster.Domain.Stats.RollupRow(id, start + m, id, 6, 10, 10, 100, 100, m * 600L, m * 1200L, 0, 0));
+                rows.Add(new Quaymaster.Domain.Stats.RollupRow("default", id, start + m, id, 6, 10, 10, 100, 100, m * 600L, m * 1200L, 0, 0));
             }
         }
 
-        await store.UpsertManyAsync(rows, default);
+        await store.UpsertManyAsync("default", rows, default);
 
         var raw = await _h.Viewer.GetAsync($"/stats/overview?since={start}&until={start + 119}");
         raw.Status.Should().Be(200);

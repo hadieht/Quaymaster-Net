@@ -7,7 +7,7 @@ namespace Quaymaster.UnitTests.Docker;
 public class OverviewAggregatorTests
 {
     private static RollupRow Row(string id, long minute, double cpu, double mem, long rx = 0, long tx = 0) =>
-        new(id, minute, id, 6, cpu, cpu, mem, mem, rx, tx, 0, 0);
+        new("default", id, minute, id, 6, cpu, cpu, mem, mem, rx, tx, 0, 0);
 
     [Fact]
     public void Empty_input_gives_no_points()
