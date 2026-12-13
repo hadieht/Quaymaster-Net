@@ -165,6 +165,7 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IIgnoreStore>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IAuditReader>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunEnvironment>());
+
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IOperationManager>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Func<IRecreator>>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<INotificationStore>());
@@ -239,7 +240,15 @@ public static class DockerDependencyInjection
             });
 
             // Per-host application services
-            hostServicesCollection.AddSingleton<IContainerService, ContainerService>();
+            hostServicesCollection.AddSingleton<IContainerService>(sp => new ContainerService(
+                sp.GetRequiredService<IDockerEngine>(),
+                sp.GetRequiredService<IMutationGateway>(),
+                sp.GetRequiredService<IIgnoreList>(),
+                sp.GetRequiredService<Scrubber>(),
+                sp.GetRequiredService<QmConfig>(),
+                sp.GetRequiredService<Func<IRecreator>>(),
+                sp.GetRequiredService<TimeProvider>(),
+                name));
             hostServicesCollection.AddSingleton<ComposeService>();
             hostServicesCollection.AddSingleton<IComposeService>(sp => sp.GetRequiredService<ComposeService>());
             hostServicesCollection.AddSingleton<IRecreator>(sp => sp.GetRequiredService<ComposeService>());
@@ -283,7 +292,7 @@ public static class DockerDependencyInjection
             };
 
             // Get the services
-            var hostConfig = new HostConfig
+            var hostDescriptor = new HostConfig
             {
                 Name = name,
                 Endpoint = endpoint,
@@ -306,6 +315,7 @@ public static class DockerDependencyInjection
                 Queries = hostProvider.GetRequiredService<IContainerQueries>(),
                 EventQueries = hostProvider.GetRequiredService<IEventQueries>(),
                 System = hostProvider.GetRequiredService<ISystemService>(),
+                Operations = hostProvider.GetRequiredService<IOperationManager>(),
                 Ignore = hostProvider.GetRequiredService<IIgnoreService>(),
                 Monitors = hostProvider.GetRequiredService<IMonitorSettingsService>(),
                 EventFeed = hostProvider.GetRequiredService<Broadcaster<DockerEventRecord>>(),
@@ -313,7 +323,7 @@ public static class DockerDependencyInjection
                 BackgroundTasks = backgroundTasks
             };
 
-            hostConfigs[name] = hostConfig;
+            hostConfigs[name] = hostDescriptor;
             hostServices[name] = hostSvc;
         }
 

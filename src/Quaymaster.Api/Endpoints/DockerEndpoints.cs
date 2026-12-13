@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using FluentValidation;
 using Quaymaster.Api.Http;
@@ -96,7 +97,7 @@ public static partial class DockerEndpoints
                     hostConfig.SelfProject
                 ));
             }
-            return new { hosts, default = config.DefaultHost };
+            return new { hosts, @default = config.DefaultHost };
         });
 
         api.MapGet("/system/df", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>

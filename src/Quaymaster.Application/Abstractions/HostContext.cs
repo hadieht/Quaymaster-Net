@@ -1,5 +1,6 @@
 using Quaymaster.Application.Configuration;
 using Quaymaster.Application.Docker;
+using Quaymaster.Application.Operations;
 using Quaymaster.Application.Compose;
 using Quaymaster.Application.Events;
 using Quaymaster.Application.Stats;
@@ -55,6 +56,7 @@ public sealed class HostServices
     public required IContainerQueries Queries { get; init; }
     public required IEventQueries EventQueries { get; init; }
     public required ISystemService System { get; init; }
+    public required IOperationManager Operations { get; init; }
     public required IIgnoreService Ignore { get; init; }
     public required IMonitorSettingsService Monitors { get; init; }
     public required Broadcaster<DockerEventRecord> EventFeed { get; init; }

@@ -42,7 +42,7 @@ public class ContainerServiceFreshnessTests
         var config = QmConfigLoader.Load(
             new Dictionary<string, string?> { ["QM_SECRET_KEY"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray()) },
             new NoFiles());
-        return new ContainerService(engine, gateway, ignore, new Scrubber(), config, () => null!, new FakeTimeProvider());
+        return new ContainerService(engine, gateway, ignore, new Scrubber(), config, () => null!, new FakeTimeProvider(), "default");
     }
 
     [Fact]
