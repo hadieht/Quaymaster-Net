@@ -31,13 +31,13 @@ public interface IRunService
     Task<RunDetailDto> GetAsync(string id, CancellationToken ct);
 
     /// <summary>Creates an update run from a fresh plan; it waits for approval unless an admin starts it right away or the unattended truth table holds.</summary>
-    Task<RunDetailDto> CreateAsync(CreateRunRequest request, Actor actor, ScheduledRun? schedule, CancellationToken ct);
+    Task<RunDetailDto> CreateAsync(CreateRunRequest request, Actor actor, ScheduledRun? schedule, CancellationToken ct, string? host = null);
 
-    Task<RunDetailDto> ApproveAsync(string id, string planHash, Actor actor, CancellationToken ct);
+    Task<RunDetailDto> ApproveAsync(string id, string planHash, Actor actor, CancellationToken ct, string? host = null);
 
     Task<RunDetailDto> RejectAsync(string id, Actor actor, CancellationToken ct);
 
-    Task<OperationStartedDto> RestoreAsync(string id, RestoreBody body, Actor actor, CancellationToken ct);
+    Task<OperationStartedDto> RestoreAsync(string id, RestoreBody body, Actor actor, CancellationToken ct, string? host = null);
 
     /// <summary>Overdue approvals become <c>skipped</c>. Called on every read and by the scheduler.</summary>
     Task<int> ExpireApprovalsAsync(CancellationToken ct);
@@ -104,7 +104,7 @@ public sealed class RunService(
         }
     }
 
-    public async Task<RunDetailDto> CreateAsync(CreateRunRequest request, Actor actor, ScheduledRun? schedule, CancellationToken ct)
+    public async Task<RunDetailDto> CreateAsync(CreateRunRequest request, Actor actor, ScheduledRun? schedule, CancellationToken ct, string? host = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(actor);
@@ -174,7 +174,7 @@ public sealed class RunService(
         await AuditAsync(actor, "maintenance.run.create", req.Project, new { run = id, planHash = plan.PlanHash, unattended });
         if (req.StartNow || unattended)
         {
-            await ApproveAsync(id, plan.PlanHash, unattended && !req.StartNow ? new Actor($"schedule:{sched!.ScheduleName}", null) : actor, ct);
+            await ApproveAsync(id, plan.PlanHash, unattended && !req.StartNow ? new Actor($"schedule:{sched!.ScheduleName}", null) : actor, ct, host);
         }
         else
         {
@@ -192,7 +192,7 @@ public sealed class RunService(
     }
 
     /// <summary>Approves exactly the plan the human saw (<paramref name="planHash"/>), then starts it.</summary>
-    public async Task<RunDetailDto> ApproveAsync(string id, string planHash, Actor actor, CancellationToken ct)
+    public async Task<RunDetailDto> ApproveAsync(string id, string planHash, Actor actor, CancellationToken ct, string? host = null)
     {
         ArgumentNullException.ThrowIfNull(actor);
         var run = await runs.GetAsync(id, ct) ?? throw AppException.NotFound("Run");
@@ -251,7 +251,8 @@ public sealed class RunService(
                             throw new InvalidOperationException($"run {status}");
                         }
                     },
-                    Id: id),
+                    Id: id,
+                    Host: host ?? config.DefaultHost),
                 ct);
         }
         catch (AppException e)
@@ -279,7 +280,7 @@ public sealed class RunService(
     }
 
     /// <summary>One-click restore of the recovery points of a finished run (RT-14); admin-confirmed, never automatic.</summary>
-    public async Task<OperationStartedDto> RestoreAsync(string id, RestoreBody body, Actor actor, CancellationToken ct)
+    public async Task<OperationStartedDto> RestoreAsync(string id, RestoreBody body, Actor actor, CancellationToken ct, string? host = null)
     {
         ArgumentNullException.ThrowIfNull(body);
         ArgumentNullException.ThrowIfNull(actor);
@@ -324,7 +325,8 @@ public sealed class RunService(
                 actor.Name,
                 new { run = id, services = body.Services },
                 LockKey,
-                ctx => executor.RestoreAsync(id, body.Services, actor, ctx, CancellationToken.None)),
+                ctx => executor.RestoreAsync(id, body.Services, actor, ctx, CancellationToken.None),
+                Host: host ?? config.DefaultHost),
             ct);
         return new OperationStartedDto(opId);
     }

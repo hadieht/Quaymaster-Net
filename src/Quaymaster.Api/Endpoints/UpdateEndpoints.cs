@@ -1,8 +1,11 @@
 using FluentValidation;
 using Quaymaster.Api.Http;
 using Quaymaster.Application.Errors;
+using Quaymaster.Application.Abstractions;
+using Quaymaster.Application.Configuration;
 using Quaymaster.Application.Storage;
 using Quaymaster.Application.Updates;
+using Quaymaster.Application.Validation;
 using Quaymaster.Domain.Identity;
 
 namespace Quaymaster.Api.Endpoints;
@@ -53,10 +56,13 @@ public static class UpdateEndpoints
         });
 
         // ---- pulls, staged images -------------------------------------------------------------------------------------------
-        admin.MapPost("/images/pull", async (HttpContext http, IValidator<ImagePullRequestBody> validator, IPullService pulls) =>
+        admin.MapPost("/images/pull", async (HttpContext http, IValidator<ImagePullRequestBody> validator, IPullService pulls, IHostServiceResolver resolver, QmConfig config) =>
         {
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var host = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
-            var id = await pulls.StartAsync(b.Ref!, http.ActorOf(), http.RequestAborted);
+            var id = await pulls.StartAsync(host, b.Ref!, http.ActorOf(), http.RequestAborted);
             return Results.Json(new Quaymaster.Application.Docker.OperationIdDto(id), statusCode: StatusCodes.Status202Accepted);
         });
 

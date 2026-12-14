@@ -664,7 +664,8 @@ public sealed partial class ComposeService(
                         Invalidate();
                     }
                 },
-                version),
+                version,
+                Host: _host),
             ct);
     }
 
@@ -735,7 +736,8 @@ public sealed partial class ComposeService(
                     {
                         Invalidate();
                     }
-                }),
+                },
+                Host: _host),
             ct);
     }
 

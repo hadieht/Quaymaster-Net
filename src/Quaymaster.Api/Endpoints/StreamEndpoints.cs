@@ -100,15 +100,20 @@ public static class StreamEndpoints
             return new SseResult(conn);
         });
 
-        api.MapGet("/stream/operations/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IOperationManager operations) =>
+        api.MapGet("/stream/operations/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
-            if (await operations.GetAsync(id, http.RequestAborted) is null)
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
+            var operations = resolver.GetServices(hostName).Operations;
+            if (await operations.GetAsync(hostName, id, http.RequestAborted) is null)
             {
                 throw AppException.NotFound("Operation");
             }
 
             var conn = hub.Open(http.RequireAuth());
             var sub = await operations.SubscribeAsync(
+                hostName,
                 id,
                 e =>
                 {
@@ -146,11 +151,15 @@ public static class StreamEndpoints
 
         // Live output of one run. A run id is also its operation id, so this is /stream/operations/:id with the run checked first;
         // a run whose operation record is gone (older than the operation history, or from before a restart) answers with its final status.
-        api.MapGet("/stream/maintenance/runs/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IOperationManager operations, [FromServices] Application.Maintenance.IRunService runs) =>
+        api.MapGet("/stream/maintenance/runs/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config, [FromServices] Application.Maintenance.IRunService runs) =>
         {
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
+            var operations = resolver.GetServices(hostName).Operations;
             var run = await runs.GetAsync(id, http.RequestAborted);
             var conn = hub.Open(http.RequireAuth());
-            if (await operations.GetAsync(id, http.RequestAborted) is null)
+            if (await operations.GetAsync(hostName, id, http.RequestAborted) is null)
             {
                 conn.Send("status", new { status = run.Status, error = run.Reason });
                 conn.Close("operation finished");
@@ -158,6 +167,7 @@ public static class StreamEndpoints
             }
 
             var sub = await operations.SubscribeAsync(
+                hostName,
                 id,
                 e =>
                 {

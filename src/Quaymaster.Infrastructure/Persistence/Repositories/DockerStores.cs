@@ -325,43 +325,42 @@ internal sealed class OperationStore(IDbContextFactory<AppDbContext> factory) : 
             ct);
     }
 
-    public async Task AppendOutputAsync(string id, string text, CancellationToken ct)
+    public async Task AppendOutputAsync(string host, string id, string text, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var keep = -MaxOutput;
-        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE operations SET output = substr(output || {text}, {keep}) WHERE id = {id}", ct);
+        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE operations SET output = substr(output || {text}, {keep}) WHERE host = {host} AND id = {id}", ct);
     }
 
-    public async Task FinishAsync(string id, string status, string? failure, CancellationToken ct)
+    public async Task FinishAsync(string host, string id, string status, string? failure, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await using var db = await factory.CreateDbContextAsync(ct);
-        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE operations SET status = {status}, finished_at = {now}, error = {failure} WHERE id = {id}", ct);
+        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE operations SET status = {status}, finished_at = {now}, error = {failure} WHERE host = {host} AND id = {id}", ct);
     }
 
-    public async Task<OperationInfoDto?> GetAsync(string id, CancellationToken ct)
+    public async Task<OperationInfoDto?> GetAsync(string host, string id, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var row = await db.Database.SqlQuery<OperationRow>($"SELECT id AS Id, kind AS Kind, target AS Target, status AS Status, actor AS Actor, started_at AS StartedAt, finished_at AS FinishedAt, compose_version AS ComposeVersion, output AS Output, error AS Error, host AS Host FROM operations WHERE id = {id}")
+        var row = await db.Database.SqlQuery<OperationRow>($"SELECT id AS Id, kind AS Kind, target AS Target, status AS Status, actor AS Actor, started_at AS StartedAt, finished_at AS FinishedAt, compose_version AS ComposeVersion, output AS Output, error AS Error, host AS Host FROM operations WHERE host = {host} AND id = {id}")
             .FirstOrDefaultAsync(ct);
         return row is null ? null : ToDto(row);
     }
 
-    public async Task<IReadOnlyList<OperationInfoDto>> ListAsync(string? host, int limit, CancellationToken ct)
+    public async Task<IReadOnlyList<OperationInfoDto>> ListAsync(string host, int limit, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var where = host is { Length: > 0 } ? $"WHERE host = {host}" : "";
-        var rows = await db.Database.SqlQuery<OperationRow>($"SELECT id AS Id, kind AS Kind, target AS Target, status AS Status, actor AS Actor, started_at AS StartedAt, finished_at AS FinishedAt, compose_version AS ComposeVersion, output AS Output, error AS Error, host AS Host FROM operations {where} ORDER BY started_at DESC LIMIT {limit}")
+        var rows = await db.Database.SqlQuery<OperationRow>($"SELECT id AS Id, kind AS Kind, target AS Target, status AS Status, actor AS Actor, started_at AS StartedAt, finished_at AS FinishedAt, compose_version AS ComposeVersion, output AS Output, error AS Error, host AS Host FROM operations WHERE host = {host} ORDER BY started_at DESC LIMIT {limit}")
             .ToListAsync(ct);
         return [.. rows.Select(ToDto)];
     }
 
-    public async Task<int> MarkInterruptedAsync(CancellationToken ct)
+    public async Task<int> MarkInterruptedAsync(string host, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await using var db = await factory.CreateDbContextAsync(ct);
         return await db.Database.ExecuteSqlInterpolatedAsync(
-            $"UPDATE operations SET status='failed', finished_at={now}, error='interrupted: Quaymaster stopped while this operation was running' WHERE status='running'",
+            $"UPDATE operations SET status='failed', finished_at={now}, error='interrupted: Quaymaster stopped while this operation was running' WHERE host = {host} AND status='running'",
             ct);
     }
 

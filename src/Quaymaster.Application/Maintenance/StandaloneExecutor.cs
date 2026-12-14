@@ -27,7 +27,7 @@ public interface IStandaloneService
     Task<StandalonePrepared> PrepareAsync(StandaloneRequest request, CancellationToken ct);
 
     /// <summary>Prepares, records an approved run and starts it in the background. Returns the run id (also the operation id).</summary>
-    Task<string> StartAsync(StandaloneRequest request, Actor actor, CancellationToken ct);
+    Task<string> StartAsync(StandaloneRequest request, Actor actor, CancellationToken ct, string? host = null);
 
     /// <summary>Runs the clone sequence for an already recorded run. Returns the final run status.</summary>
     Task<string> ExecuteAsync(string runId, StandalonePrepared p, string requestedBy, IOperationContext ctx, CancellationToken ct);
@@ -115,7 +115,7 @@ public sealed class StandaloneExecutor(
         return new StandalonePrepared(c.Id, c.Name, st.Ref, st.RemoteDigest, imageId);
     }
 
-    public async Task<string> StartAsync(StandaloneRequest request, Actor actor, CancellationToken ct)
+    public async Task<string> StartAsync(StandaloneRequest request, Actor actor, CancellationToken ct, string? host = null)
     {
         ArgumentNullException.ThrowIfNull(actor);
         var p = await PrepareAsync(request, ct);
@@ -149,7 +149,8 @@ public sealed class StandaloneExecutor(
                             throw new InvalidOperationException($"run {status}");
                         }
                     },
-                    Id: id),
+                    Id: id,
+                    Host: host ?? config.DefaultHost),
                 ct);
         }
         catch (AppException e)

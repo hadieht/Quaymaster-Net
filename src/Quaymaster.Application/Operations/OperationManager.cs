@@ -12,16 +12,16 @@ public interface IOperationStore
     Task CreateAsync(string host, NewOperation operation, CancellationToken ct);
 
     /// <summary>Appends output, keeping only the newest 256 KiB.</summary>
-    Task AppendOutputAsync(string id, string text, CancellationToken ct);
+    Task AppendOutputAsync(string host, string id, string text, CancellationToken ct);
 
-    Task FinishAsync(string id, string status, string? failure, CancellationToken ct);
+    Task FinishAsync(string host, string id, string status, string? failure, CancellationToken ct);
 
-    Task<OperationInfoDto?> GetAsync(string id, CancellationToken ct);
+    Task<OperationInfoDto?> GetAsync(string host, string id, CancellationToken ct);
 
-    Task<IReadOnlyList<OperationInfoDto>> ListAsync(string? host, int limit, CancellationToken ct);
+    Task<IReadOnlyList<OperationInfoDto>> ListAsync(string host, int limit, CancellationToken ct);
 
     /// <summary>Startup: operations left <c>running</c> by a crash are marked failed/interrupted (never resumed).</summary>
-    Task<int> MarkInterruptedAsync(CancellationToken ct);
+    Task<int> MarkInterruptedAsync(string host, CancellationToken ct);
 }
 
 /// <summary>Live event of one operation: output text, or the final (or initial) status.</summary>
@@ -57,25 +57,26 @@ public sealed record OperationStart(
     string LockKey,
     Func<IOperationContext, Task> Run,
     string? ComposeVersion = null,
-    string? Id = null);
+    string? Id = null,
+    string Host = "");
 
 public interface IOperationManager
 {
     bool Busy { get; }
 
-    bool IsLocked(string key);
+    bool IsLocked(string host, string key);
 
-    Task<int> RecoverAsync(CancellationToken ct);
+    Task<int> RecoverAsync(string host, CancellationToken ct);
 
     /// <summary>Starts the work in the background and returns the operation id at once. A second operation on the same lock key is a 409.</summary>
     Task<string> StartAsync(OperationStart operation, CancellationToken ct);
 
-    Task<OperationInfoDto?> GetAsync(string id, CancellationToken ct);
+    Task<OperationInfoDto?> GetAsync(string host, string id, CancellationToken ct);
 
-    Task<IReadOnlyList<OperationInfoDto>> ListAsync(int limit, CancellationToken ct);
+    Task<IReadOnlyList<OperationInfoDto>> ListAsync(string host, int limit, CancellationToken ct);
 
     /// <summary>Subscribes to live events (buffered output is replayed first). Null when the operation does not exist.</summary>
-    Task<IDisposable?> SubscribeAsync(string id, Action<OperationEvent> handler, CancellationToken ct);
+    Task<IDisposable?> SubscribeAsync(string host, string id, Action<OperationEvent> handler, CancellationToken ct);
 
     Task DrainAsync(TimeSpan timeout);
 }
@@ -108,53 +109,56 @@ public sealed partial class OperationManager(IOperationStore store, Scrubber scr
         }
     }
 
-    public bool IsLocked(string key)
+    public bool IsLocked(string host, string key)
     {
         lock (_gate)
         {
-            return _locks.ContainsKey(key);
+            return _locks.ContainsKey(ScopedKey(host, key));
         }
     }
 
-    public Task<int> RecoverAsync(CancellationToken ct) => _store.MarkInterruptedAsync(ct);
+    public Task<int> RecoverAsync(string host, CancellationToken ct) => _store.MarkInterruptedAsync(host, ct);
 
     public async Task<string> StartAsync(OperationStart operation, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(operation);
+        ArgumentException.ThrowIfNullOrWhiteSpace(operation.Host);
         if (_shuttingDown)
         {
             throw AppException.Conflict("Quaymaster is shutting down");
         }
 
         var id = operation.Id ?? Guid.NewGuid().ToString();
+        var operationKey = ScopedKey(operation.Host, id);
+        var lockKey = ScopedKey(operation.Host, operation.LockKey);
         var live = new Live();
         lock (_gate)
         {
-            if (_locks.TryGetValue(operation.LockKey, out var holder))
+            if (_locks.TryGetValue(lockKey, out var holder))
             {
                 throw AppException.Conflict($"Another operation ({holder}) is already running on {operation.LockKey}");
             }
 
-            _locks[operation.LockKey] = id;
-            _live[id] = live;
+            _locks[lockKey] = id;
+            _live[operationKey] = live;
         }
 
         try
         {
-            await _store.CreateAsync(operation.LockKey, new NewOperation(id, operation.Kind, operation.Target, operation.Actor, operation.Params, operation.ComposeVersion), ct);
+            await _store.CreateAsync(operation.Host, new NewOperation(id, operation.Kind, operation.Target, operation.Actor, operation.Params, operation.ComposeVersion), ct);
         }
         catch
         {
             lock (_gate)
             {
-                _locks.Remove(operation.LockKey);
-                _live.Remove(id);
+                _locks.Remove(lockKey);
+                _live.Remove(operationKey);
             }
 
             throw;
         }
 
-        var context = new Context(this, id, live, operation.LockKey);
+        var context = new Context(this, operation.Host, id, live, lockKey);
         _ = Task.Run(() => RunAsync(operation, context, live), CancellationToken.None);
         return id;
     }
@@ -180,7 +184,7 @@ public sealed partial class OperationManager(IOperationStore store, Scrubber scr
 
         try
         {
-            await _store.FinishAsync(context.Id, error is null ? "succeeded" : "failed", error, CancellationToken.None);
+            await _store.FinishAsync(context.Host, context.Id, error is null ? "succeeded" : "failed", error, CancellationToken.None);
         }
 #pragma warning disable CA1031
         catch (Exception e)
@@ -197,20 +201,20 @@ public sealed partial class OperationManager(IOperationStore store, Scrubber scr
             {
                 lock (_gate)
                 {
-                    _live.Remove(context.Id);
+                    _live.Remove(ScopedKey(context.Host, context.Id));
                 }
             },
             TaskScheduler.Default);
     }
 
-    public Task<OperationInfoDto?> GetAsync(string id, CancellationToken ct) => _store.GetAsync(id, ct);
+    public Task<OperationInfoDto?> GetAsync(string host, string id, CancellationToken ct) => _store.GetAsync(host, id, ct);
 
-    public Task<IReadOnlyList<OperationInfoDto>> ListAsync(int limit, CancellationToken ct) => _store.ListAsync(null, limit, ct);
+    public Task<IReadOnlyList<OperationInfoDto>> ListAsync(string host, int limit, CancellationToken ct) => _store.ListAsync(host, limit, ct);
 
-    public async Task<IDisposable?> SubscribeAsync(string id, Action<OperationEvent> handler, CancellationToken ct)
+    public async Task<IDisposable?> SubscribeAsync(string host, string id, Action<OperationEvent> handler, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        var info = await _store.GetAsync(id, ct);
+        var info = await _store.GetAsync(host, id, ct);
         if (info is null)
         {
             return null;
@@ -219,7 +223,7 @@ public sealed partial class OperationManager(IOperationStore store, Scrubber scr
         Live? live;
         lock (_gate)
         {
-            _live.TryGetValue(id, out live);
+            _live.TryGetValue(ScopedKey(host, id), out live);
         }
 
         if (live is null)
@@ -256,7 +260,9 @@ public sealed partial class OperationManager(IOperationStore store, Scrubber scr
         }
     }
 
-    private sealed class Context(OperationManager owner, string id, Live live, string lockKey) : IOperationContext
+    private static string ScopedKey(string host, string key) => $"{host}\0{key}";
+
+    private sealed class Context(OperationManager owner, string host, string id, Live live, string lockKey) : IOperationContext
     {
         public void ReleaseLock()
         {
@@ -271,6 +277,8 @@ public sealed partial class OperationManager(IOperationStore store, Scrubber scr
 
         public string Id { get; } = id;
 
+        public string Host { get; } = host;
+
         public bool ShuttingDown => owner._shuttingDown;
 
         public void Log(string text)
@@ -283,7 +291,7 @@ public sealed partial class OperationManager(IOperationStore store, Scrubber scr
 
             try
             {
-                owner._store.AppendOutputAsync(Id, clean, CancellationToken.None).GetAwaiter().GetResult();
+                owner._store.AppendOutputAsync(Host, Id, clean, CancellationToken.None).GetAwaiter().GetResult();
             }
 #pragma warning disable CA1031
             catch (Exception e)

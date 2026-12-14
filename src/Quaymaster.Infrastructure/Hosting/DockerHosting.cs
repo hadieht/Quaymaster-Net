@@ -30,7 +30,11 @@ internal sealed partial class DockerStartupService(
 {
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        var interrupted = await operations.RecoverAsync(cancellationToken);
+        var interrupted = 0;
+        foreach (var hostName in config.Hosts.Keys)
+        {
+            interrupted += await operations.RecoverAsync(hostName, cancellationToken);
+        }
         if (interrupted > 0)
         {
             Log.Interrupted(log, interrupted);

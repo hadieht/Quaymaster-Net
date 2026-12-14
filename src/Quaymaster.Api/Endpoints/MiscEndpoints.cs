@@ -50,14 +50,16 @@ public static class MiscEndpoints
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var hostName = q.Host(resolver, config.DefaultHost);
-            return new OperationsDto(await resolver.GetServices(hostName).Operations.ListAsync(50, http.RequestAborted));
+            q.ThrowIfInvalid();
+            return new OperationsDto(await resolver.GetServices(hostName).Operations.ListAsync(hostName, 50, http.RequestAborted));
         });
 
         api.MapGet("/operations/{id}", async (HttpContext http, string id, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var hostName = q.Host(resolver, config.DefaultHost);
-            return await resolver.GetServices(hostName).Operations.GetAsync(id, http.RequestAborted) ?? throw AppException.NotFound("Operation");
+            q.ThrowIfInvalid();
+            return await resolver.GetServices(hostName).Operations.GetAsync(hostName, id, http.RequestAborted) ?? throw AppException.NotFound("Operation");
         });
 
         // "Stop monitoring" list (admin). Never touches Docker or files.
