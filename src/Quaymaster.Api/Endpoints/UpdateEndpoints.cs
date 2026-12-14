@@ -79,45 +79,52 @@ public static class UpdateEndpoints
         });
 
         // ---- image cleanup: preview is mandatory -----------------------------------------------------------------------------
-        admin.MapPost("/images/cleanup/preview", async (HttpContext http, IValidator<CleanupPreviewBody> validator, IImageCleanupService cleanup) =>
+        admin.MapPost("/images/cleanup/preview", async (HttpContext http, IValidator<CleanupPreviewBody> validator, IImageCleanupService cleanup, IHostServiceResolver resolver, QmConfig config) =>
         {
+            ReadDefaultOnlyHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await cleanup.PreviewAsync(new CleanupPreviewRequest(b.Categories, b.MinAgeHours, b.LabelFilter), http.ActorOf(), http.RequestAborted);
         });
 
-        admin.MapPost("/images/cleanup/execute", async (HttpContext http, IValidator<ExecuteBody> validator, IImageCleanupService cleanup) =>
+        admin.MapPost("/images/cleanup/execute", async (HttpContext http, IValidator<ExecuteBody> validator, IImageCleanupService cleanup, IHostServiceResolver resolver, QmConfig config) =>
         {
+            ReadDefaultOnlyHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await cleanup.ExecuteAsync(b.PreviewId!, b.Confirm!, http.ActorOf(), http.RequestAborted);
         });
 
-        admin.MapPost("/images/{reference}/remove", async (HttpContext http, string reference, IValidator<ImageRemoveBody> validator, IImageCleanupService cleanup) =>
+        admin.MapPost("/images/{reference}/remove", async (HttpContext http, string reference, IValidator<ImageRemoveBody> validator, IImageCleanupService cleanup, IHostServiceResolver resolver, QmConfig config) =>
         {
+            ReadDefaultOnlyHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await cleanup.RemoveImageAsync(Uri.UnescapeDataString(reference), b.Confirm!, b.Tag, http.ActorOf(), http.RequestAborted);
         });
 
         // ---- volumes / networks / storage cleanup ----------------------------------------------------------------------------
-        admin.MapPost("/storage/cleanup/preview", async (HttpContext http, IValidator<StoragePreviewBody> validator, IStorageCleanupService storage) =>
+        admin.MapPost("/storage/cleanup/preview", async (HttpContext http, IValidator<StoragePreviewBody> validator, IStorageCleanupService storage, IHostServiceResolver resolver, QmConfig config) =>
         {
+            ReadDefaultOnlyHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await storage.PreviewAsync(new StoragePreviewRequest(b.Categories!, b.IncludeComposeProjectVolumes, b.MinAgeHours), http.ActorOf(), http.RequestAborted);
         });
 
-        admin.MapPost("/storage/cleanup/execute", async (HttpContext http, IValidator<ExecuteBody> validator, IStorageCleanupService storage) =>
+        admin.MapPost("/storage/cleanup/execute", async (HttpContext http, IValidator<ExecuteBody> validator, IStorageCleanupService storage, IHostServiceResolver resolver, QmConfig config) =>
         {
+            ReadDefaultOnlyHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await storage.ExecuteAsync(b.PreviewId!, b.Confirm!, http.ActorOf(), http.RequestAborted);
         });
 
-        admin.MapPost("/volumes/{name}/remove", async (HttpContext http, string name, IValidator<VolumeRemoveBody> validator, IStorageCleanupService storage) =>
+        admin.MapPost("/volumes/{name}/remove", async (HttpContext http, string name, IValidator<VolumeRemoveBody> validator, IStorageCleanupService storage, IHostServiceResolver resolver, QmConfig config) =>
         {
+            ReadDefaultOnlyHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await storage.RemoveVolumeAsync(name, b.Confirm!, b.AcknowledgeComposeProject == true, http.ActorOf(), http.RequestAborted);
         });
 
-        admin.MapPost("/networks/{reference}/remove", async (HttpContext http, string reference, IValidator<ConfirmBody> validator, IStorageCleanupService storage) =>
+        admin.MapPost("/networks/{reference}/remove", async (HttpContext http, string reference, IValidator<ConfirmBody> validator, IStorageCleanupService storage, IHostServiceResolver resolver, QmConfig config) =>
         {
+            ReadDefaultOnlyHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await storage.RemoveNetworkAsync(reference, b.Confirm!, http.ActorOf(), http.RequestAborted);
         });
@@ -136,5 +143,13 @@ public static class UpdateEndpoints
             await creds.DeleteAsync(host, http.ActorOf(), http.RequestAborted);
             return new OkDto(true);
         });
+    }
+
+    private static string ReadDefaultOnlyHost(HttpContext http, IHostServiceResolver resolver, QmConfig config)
+    {
+        var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+        var host = q.DefaultOnlyHost(resolver, config.DefaultHost);
+        q.ThrowIfInvalid();
+        return host;
     }
 }

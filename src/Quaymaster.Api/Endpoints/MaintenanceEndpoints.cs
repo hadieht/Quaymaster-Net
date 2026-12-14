@@ -83,8 +83,11 @@ public static class MaintenanceEndpoints
 
         // ---- dry run ----------------------------------------------------------------------------------------------------------
         // Preflight, validate, check, impact. Stores the plan as a <c>dry_run</c> run; changes and pulls nothing.
-        admin.MapPost("/maintenance/plan", async (HttpContext http, IValidator<PlanBody> validator, IPlanService planner) =>
+        admin.MapPost("/maintenance/plan", async (HttpContext http, IValidator<PlanBody> validator, IPlanService planner, IHostServiceResolver resolver, QmConfig config) =>
         {
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            q.DefaultOnlyHost(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await planner.DryRunAsync(
                 new PlanRequest(b.Project!, b.Services, ApplyDrift: b.ApplyDrift == true, AllowUnhealthy: b.AllowUnhealthy == true),

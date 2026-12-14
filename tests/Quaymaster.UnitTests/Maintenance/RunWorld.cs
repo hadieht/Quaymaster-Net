@@ -526,7 +526,7 @@ internal sealed class RunWorld
     {
         Env = new FakeEnv(Images);
         Config = QmConfigLoader.Load(
-            new Dictionary<string, string?> { ["QM_SECRET_KEY"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray()) },
+            new Dictionary<string, string?> { ["QM_SECRET_KEY"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray()), ["QM_DEFAULT_HOST"] = "test-host" },
             new NoFiles());
         Gateway.Policy.Returns(new SafetyPolicy(new SafetyOptions(false, [], [], [])));
         Quarantine.AddAsync(default!, default!, default, default, default).ReturnsForAnyArgs(Task.FromResult(true));

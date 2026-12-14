@@ -75,6 +75,11 @@ public sealed partial class RunExecutor(
     {
         ArgumentNullException.ThrowIfNull(ctx);
         var host = ctx.Host;
+        if (!string.Equals(host, config.DefaultHost, StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.BadRequest($"Maintenance planning is not supported for host '{host}'; only the configured default host is available");
+        }
+
         var detail = await runs.GetAsync(host, runId, ct) ?? throw AppException.NotFound("Run");
         var plan = detail.Plan ?? throw AppException.NotFound("Run plan");
         var info = detail.Info;

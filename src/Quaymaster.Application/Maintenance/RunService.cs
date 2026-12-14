@@ -112,6 +112,11 @@ public sealed class RunService(
         var sched = schedule;
         var manual = sched is null;
         var resolvedHost = host ?? config.DefaultHost;
+        if (!string.Equals(resolvedHost, config.DefaultHost, StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.BadRequest($"Maintenance planning is not supported for host '{resolvedHost}'; only the configured default host is available");
+        }
+
         var options = new JsonObject();
         if (req.Services is not null)
         {

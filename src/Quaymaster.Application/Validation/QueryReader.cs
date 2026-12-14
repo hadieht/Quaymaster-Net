@@ -36,6 +36,17 @@ public sealed class QueryReader(Func<string, string?> get)
         return configuredHost;
     }
 
+    public string DefaultOnlyHost(IHostServiceResolver resolver, string defaultHost)
+    {
+        var host = Host(resolver, defaultHost);
+        if (!string.Equals(host, defaultHost, StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.BadRequest($"Host '{host}' is not supported by this endpoint; only the configured default host is available");
+        }
+
+        return host;
+    }
+
     public int? NumberInRange(string name, int min, int max, int? defaultValue = null) => Number(name, min, max, defaultValue, integer: true) is { } v ? (int)v : null;
 
     public long? Number64InRange(string name, long min, long max, long? defaultValue = null) => Number(name, min, max, defaultValue, integer: true);

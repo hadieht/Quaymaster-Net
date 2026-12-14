@@ -373,6 +373,18 @@ public class RunServiceTests
     }
 
     [Fact]
+    public async Task Create_rejects_non_default_host_before_calling_root_bound_planner()
+    {
+        var f = new Fixture();
+
+        var act = () => f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, "secondary");
+
+        var error = await act.Should().ThrowAsync<AppException>();
+        error.Which.Status.Should().Be(400);
+        await f.World.Planner.DidNotReceive().PlanProjectAsync(Arg.Any<PlanRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task Create_waits_for_approval_with_the_configured_expiry_and_announces_it()
     {
         var f = new Fixture();

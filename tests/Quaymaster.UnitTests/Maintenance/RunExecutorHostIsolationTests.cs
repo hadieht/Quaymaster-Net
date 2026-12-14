@@ -38,7 +38,7 @@ public sealed class RunExecutorHostIsolationTests
         var updates = Substitute.For<IUpdateService>();
         var hooks = new RunHooks();
         var config = QmConfigLoader.Load(
-            new Dictionary<string, string?> { ["QM_SECRET_KEY"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray()) },
+            new Dictionary<string, string?> { ["QM_SECRET_KEY"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray()), ["QM_DEFAULT_HOST"] = "alpha" },
             new NoFiles());
 
         // Shared fake time provider with sleep that advances time for health checks
@@ -73,6 +73,14 @@ public sealed class RunExecutorHostIsolationTests
         // Set up the planner to return the same plan
         planner.PlanProjectAsync(Arg.Any<PlanRequest>(), Arg.Any<CancellationToken>()).Returns(plan);
 
+        // Execute with host "beta" context - this must fail closed before the shared planner is consulted.
+        await runs.InsertAsync("beta", new NewRun(runId, "update", "manual", "shop", RunStatuses.AwaitingApproval, null, plan, "admin", new JsonObject(), now, ApprovalExpiresAt: now + 3_600_000), CancellationToken.None);
+        await runs.ApproveAsync("beta", runId, "admin", plan.PlanHash, now, CancellationToken.None);
+        planner.ClearReceivedCalls();
+        var betaExecution = () => executor.ExecuteAsync(runId, new FakeOperationContext { Host = "beta" }, CancellationToken.None);
+        await betaExecution.Should().ThrowAsync<Quaymaster.Application.Errors.AppException>();
+        await planner.DidNotReceive().PlanProjectAsync(Arg.Any<PlanRequest>(), Arg.Any<CancellationToken>());
+
         // Execute with host "alpha" context - should work
         var ctxAlpha = new FakeOperationContext { Host = "alpha" };
         var statusAlpha = await executor.ExecuteAsync(runId, ctxAlpha, CancellationToken.None);
@@ -82,9 +90,9 @@ public sealed class RunExecutorHostIsolationTests
         var runAlpha = await runs.GetAsync("alpha", runId, CancellationToken.None);
         runAlpha!.Info.Status.Should().Be(RunStatuses.Completed);
 
-        // Verify run on host "beta" is untouched
+        // Verify the run on host "beta" remains approved and untouched.
         var runBeta = await runs.GetAsync("beta", runId, CancellationToken.None);
-        runBeta.Should().BeNull();
+        runBeta!.Info.Status.Should().Be(RunStatuses.Approved);
     }
 
     [Fact]
@@ -105,7 +113,7 @@ public sealed class RunExecutorHostIsolationTests
         var updates = Substitute.For<IUpdateService>();
         var hooks = new RunHooks();
         var config = QmConfigLoader.Load(
-            new Dictionary<string, string?> { ["QM_SECRET_KEY"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray()) },
+            new Dictionary<string, string?> { ["QM_SECRET_KEY"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray()), ["QM_DEFAULT_HOST"] = "alpha" },
             new NoFiles());
 
         var executor = new RunExecutor(runs, rollback, staged, quarantine, images, planner, env, health, windows, notes, gateway, gate, updates, hooks, config, new FakeTimeProvider());
