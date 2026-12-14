@@ -134,6 +134,34 @@ public sealed class ConfigLoaderTests
     }
 
     [Fact]
+    public void Host_safety_settings_override_only_the_selected_host_and_inherit_unset_values()
+    {
+        var config = Load(Env(
+            ("QM_HOSTS", "local=unix:///local.sock,remote=tcp://remote:2375"),
+            ("QM_READ_ONLY", "true"), ("QM_PROTECTED", "global"),
+            ("QM_MANAGED_SCOPE", "global-*"), ("QM_VISIBLE_SCOPE", "visible-*"),
+            ("QM_SELF_CONTAINER", "global-self"),
+            ("QM_HOST_REMOTE_READ_ONLY", "false"), ("QM_HOST_REMOTE_PROTECTED", "db,cache"),
+            ("QM_HOST_REMOTE_SELF_CONTAINER", "remote-self")));
+
+        config.HostSafety["remote"].ReadOnly.Should().BeFalse();
+        config.HostSafety["remote"].ProtectedNames.Should().Equal("db", "cache");
+        config.HostSafety["remote"].ManagedScope.Should().Equal("global-*");
+        config.HostSafety["remote"].VisibleScope.Should().Equal("visible-*");
+        config.HostSafety["remote"].SelfContainer.Should().Be("remote-self");
+        config.HostSafety["local"].ReadOnly.Should().BeTrue();
+        config.HostSafety["local"].ProtectedNames.Should().Equal("global");
+        config.HostSafety["local"].SelfContainer.Should().Be("global-self");
+    }
+
+    [Fact]
+    public void Host_safety_variables_for_unknown_hosts_are_rejected()
+    {
+        Problems(Env(("QM_HOSTS", "local=unix:///local.sock"), ("QM_HOST_MISSING_READ_ONLY", "true")))
+            .Should().ContainSingle().Which.Should().Be("QM_HOST_MISSING_READ_ONLY: host name is not configured in QM_HOSTS");
+    }
+
+    [Fact]
     public void Missing_Secret_Key_Fails_Fast_With_A_Clear_Message()
     {
         var env = new Dictionary<string, string?>();

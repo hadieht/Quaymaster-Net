@@ -355,7 +355,7 @@ public sealed class RunLifecycleApiTests : IDisposable
         (await h.Admin.GetAsync($"/maintenance/runs/{id}")).Json.GetProperty("status").GetString().Should().Be("running", "the process 'died' mid-health");
 
         h.Factory.Services.GetRequiredService<RunHooks>().OnStep = null;
-        (await h.Factory.Services.GetRequiredService<IRunRecoveryService>().RecoverAsync(default)).Should().Be(1);
+        (await h.Factory.Services.GetRequiredService<IRunRecoveryService>().RecoverAsync("local", default)).Should().Be(1);
 
         var run = (await h.Admin.GetAsync($"/maintenance/runs/{id}")).Json;
         run.GetProperty("status").GetString().Should().Be("interrupted");
@@ -424,7 +424,7 @@ public sealed class RunLifecycleApiTests : IDisposable
         critical.Status.Should().Be("awaiting_approval");
         critical.Trigger.Should().Be("schedule");
         critical.Plan!.Services[0].Unattended.Blockers.Should().Contain(b => b.Contains("critical", StringComparison.OrdinalIgnoreCase));
-        await runs.RejectAsync(critical.Id, new Actor("admin", null), default);
+        await runs.RejectAsync("local", critical.Id, new Actor("admin", null), default);
 
         (await h.Admin.SendAsync(HttpMethod.Put, "/maintenance/policies/project/shop", new { critical = false })).Status.Should().Be(200);
         var auto = await runs.CreateAsync(new CreateRunRequest("shop"), new Actor("system", null), sched, default);

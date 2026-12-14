@@ -301,7 +301,7 @@ public sealed class MaintenanceConfigApiTests : IDisposable
         DockerHarness.Keys(plan.GetProperty("disk")).Should().BeEquivalentTo("requiredBytes", "freeBytes", "floorBytes", "ok");
 
         // stored, byte-for-byte what was returned; and nothing was changed
-        var stored = await h.Factory.Services.GetRequiredService<IRunStore>().GetAsync(r.Json.GetProperty("id").GetString()!, default);
+        var stored = await h.Factory.Services.GetRequiredService<IRunStore>().GetAsync("local", r.Json.GetProperty("id").GetString()!, default);
         stored.Should().NotBeNull();
         stored!.Plan!.PlanHash.Should().Be(plan.GetProperty("planHash").GetString());
         stored.Info.Status.Should().Be("planned");

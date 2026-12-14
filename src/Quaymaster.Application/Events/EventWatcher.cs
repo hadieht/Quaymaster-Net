@@ -6,6 +6,7 @@ using Quaymaster.Application.Errors;
 using Quaymaster.Application.Streaming;
 using Quaymaster.Domain.Docker;
 using Quaymaster.Domain.Redaction;
+using Quaymaster.Domain.Stats;
 
 namespace Quaymaster.Application.Events;
 
@@ -22,7 +23,8 @@ public sealed partial class EventWatcher(
     Scrubber scrubber,
     Broadcaster<DockerEventRecord> feed,
     TimeProvider time,
-    ILogger<EventWatcher> log) : IQMBackgroundTask, IEventStreamStatus
+    ILogger<EventWatcher> log,
+    string host) : IQMBackgroundTask, IEventStreamStatus
 {
     private static readonly TimeSpan[] DefaultBackoff = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
 
@@ -32,6 +34,7 @@ public sealed partial class EventWatcher(
     private Dictionary<string, KnownContainer> _known = [];
     private long _lastSeenSec = time.GetUtcNow().ToUnixTimeSeconds();
     private volatile bool _connected;
+    private readonly string _host = host;
 
     public string Name => "docker-events";
 
@@ -160,7 +163,7 @@ public sealed partial class EventWatcher(
         // containers on the "stopped monitoring" list produce no events, history or notifications
         if (type == "container")
         {
-            await ignore.RefreshAsync(ct);
+            await ignore.RefreshAsync(_host, ct);
             var attrs = raw.Obj("Actor")?.Obj("Attributes").StringMap() ?? [];
             if (ignore.IsContainerIgnored(attrs.GetValueOrDefault("name") ?? string.Empty, attrs))
             {
@@ -263,13 +266,24 @@ public sealed partial class EventWatcher(
 public interface IEventQueries
 {
     Task<IReadOnlyList<DockerEventRecord>> ListAsync(EventQuery query, CancellationToken ct);
+
+    Task<int> PruneAsync(string host, long olderThanMs, CancellationToken ct);
+
+    Task<IReadOnlyList<RollupRow>> HistoryAsync(string host, string containerId, long sinceMinute, int limit, CancellationToken ct, long? untilMinute = null);
 }
 
-public sealed class EventQueries(IEventStore store, IIgnoreList ignore) : IEventQueries
+public sealed class EventQueries(IEventStore eventStore, IStatsStore statsStore, IIgnoreList ignore, string host) : IEventQueries
 {
+    private readonly string _host = host;
+
     public async Task<IReadOnlyList<DockerEventRecord>> ListAsync(EventQuery query, CancellationToken ct)
     {
-        await ignore.RefreshAsync(ct);
-        return (await store.ListAsync(query, ct)).Where(e => !ignore.HidesRecord(e.Project, e.Name)).ToList();
+        await ignore.RefreshAsync(_host, ct);
+        return (await eventStore.ListAsync(query, ct)).Where(e => !ignore.HidesRecord(e.Project, e.Name)).ToList();
     }
+
+    public Task<int> PruneAsync(string host, long olderThanMs, CancellationToken ct) => eventStore.PruneAsync(host, olderThanMs, ct);
+
+    public Task<IReadOnlyList<RollupRow>> HistoryAsync(string host, string containerId, long sinceMinute, int limit, CancellationToken ct, long? untilMinute = null) =>
+        statsStore.HistoryAsync(host, containerId, sinceMinute, limit, ct, untilMinute);
 }

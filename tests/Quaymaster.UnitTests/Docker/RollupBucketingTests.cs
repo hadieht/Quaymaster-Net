@@ -7,7 +7,7 @@ namespace Quaymaster.UnitTests.Docker;
 public class RollupBucketingTests
 {
     private static RollupRow Row(long minute, int samples, double cpu, double cpuMax, double mem, double memMax, long io = 1) =>
-        new("c1", minute, "web", samples, cpu, cpuMax, mem, memMax, io, io * 2, io * 3, io * 4);
+        new("default", "c1", minute, "web", samples, cpu, cpuMax, mem, memMax, io, io * 2, io * 3, io * 4);
 
     [Fact]
     public void Bucket_of_one_returns_input_unchanged()

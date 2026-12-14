@@ -12,7 +12,7 @@ namespace Quaymaster.Application.Updates;
 public interface IPullService
 {
     /// <summary>Starts a standalone pull as an operation (202) and returns the operation id.</summary>
-    Task<string> StartAsync(string raw, Actor actor, CancellationToken ct);
+    Task<string> StartAsync(string host, string raw, Actor actor, CancellationToken ct);
 }
 
 /// <summary>
@@ -30,7 +30,7 @@ public sealed class PullService(
     ISystemService system,
     Configuration.QmConfig config) : IPullService
 {
-    public async Task<string> StartAsync(string raw, Actor actor, CancellationToken ct)
+    public async Task<string> StartAsync(string host, string raw, Actor actor, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
         var image = ImageReferences.Parse(raw);
@@ -66,7 +66,8 @@ public sealed class PullService(
                 actor.Name,
                 new { @ref = raw },
                 $"pull:{ImageReferences.CacheKey(image)}",
-                op => RunAsync(op, image, wanted, raw, actor)),
+                op => RunAsync(op, image, wanted, raw, actor),
+                Host: host),
             ct);
     }
 

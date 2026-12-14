@@ -13,7 +13,7 @@ namespace Quaymaster.Application.Maintenance;
 public sealed partial class RunExecutor
 {
     /// <summary>Persists every step (start before the work, outcome after) in order, and fires the test hook.</summary>
-    private sealed class StepRunner(RunExecutor x, string runId, int start = 0)
+    private sealed class StepRunner(RunExecutor x, string runId, string host, int start = 0)
     {
         private int _seq = start;
 
@@ -21,12 +21,12 @@ public sealed partial class RunExecutor
 
         public async Task<T> RunAsync<T>(string name, string? service, Func<Task<(T Value, JsonObject? Detail, bool Failed)>> fn)
         {
-            var id = await x.Runs.StartStepAsync(runId, Next(), service, name, x.Now(), CancellationToken.None);
+            var id = await x.Runs.StartStepAsync(host, runId, Next(), service, name, x.Now(), CancellationToken.None);
             await x.Hook(runId, name, service, "start");
             try
             {
                 var (value, d, failed) = await fn();
-                await x.Runs.FinishStepAsync(id, failed ? "failed" : "succeeded", d, x.Now(), CancellationToken.None);
+                await x.Runs.FinishStepAsync(host, id, failed ? "failed" : "succeeded", d, x.Now(), CancellationToken.None);
                 await x.Hook(runId, name, service, "end");
                 return value;
             }
@@ -36,7 +36,7 @@ public sealed partial class RunExecutor
             }
             catch (Exception e)
             {
-                await x.Runs.FinishStepAsync(id, e is RunStop { Status: RunStatuses.Skipped } ? "skipped" : "failed", Obj(new { error = e.Message }), x.Now(), CancellationToken.None);
+                await x.Runs.FinishStepAsync(host, id, e is RunStop { Status: RunStatuses.Skipped } ? "skipped" : "failed", Obj(new { error = e.Message }), x.Now(), CancellationToken.None);
                 throw;
             }
         }
@@ -45,13 +45,6 @@ public sealed partial class RunExecutor
     private IRunStore Runs => runs;
 
     private Task Hook(string runId, string step, string? service, string phase) => hooks.OnStep is { } h ? h(runId, step, service, phase) : Task.CompletedTask;
-
-    private static string? OptionText(JsonObject o, string key) => o[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-
-    private static bool OptionBool(JsonObject o, string key) => o[key] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
-
-    private static IReadOnlyList<string>? OptionList(JsonObject o, string key) =>
-        o[key] is JsonArray a ? [.. a.Select(n => n?.GetValue<string>() ?? string.Empty)] : null;
 
     private static HealthSpec SpecFor(PlanService s, string expectedImageId) =>
         new(s.Health.Kind, (long)(s.Health.TimeoutSeconds * 1000), (long)(s.Health.StabilizationSeconds * 1000), s.Health.Probe, expectedImageId);
@@ -107,23 +100,11 @@ public sealed partial class RunExecutor
         return live.Count >= expectedCount ? live : all;
     }
 
-    private async Task<Plan?> TryReplanAsync(PlanRequest request)
-    {
-        try
-        {
-            return await planner.PlanProjectAsync(request, CancellationToken.None);
-        }
-        catch (Exception e) when (e is not OperationCanceledException and not ProcessCrashedException)
-        {
-            // F-07: a failed re-plan (a registry 429 is a RegistryException, not an AppException) only means "no new request"
-            return null;
-        }
-    }
-
     // ---- deploy → health → confirm / rollback for one service -------------------------------------------------------------------
 
     private async Task<ServiceRun> DeployInnerAsync(
         string runId,
+        string host,
         Plan plan,
         PlanService s,
         ProjectTarget target,
@@ -270,13 +251,23 @@ public sealed partial class RunExecutor
         if (!decision.AttemptRollback)
         {
             await AlertLeftAsync(runId, plan, s, why, ct);
+            string rollbackMsg;
+            if (isUpdate)
+            {
+                var tagMsg = tagRestored ? $", but the tag {repoTag} was put back on the previous image so a later \"compose up\" does not redeploy the failing one" : string.Empty;
+                rollbackMsg = $"Automatic rollback is off for it ({s.AutoRollbackReason}); it was left as is{tagMsg}.";
+            }
+            else
+            {
+                rollbackMsg = "Left as is.";
+            }
             return new ServiceRun(
                 ServiceOutcomes.FailedLeftAsIs,
-                $"{s.Service} failed its health gate ({why}). {(isUpdate ? $"Automatic rollback is off for it ({s.AutoRollbackReason}); it was left as is{(tagRestored ? $", but the tag {repoTag} was put back on the previous image so a later \"compose up\" does not redeploy the failing one" : string.Empty)}." : "Left as is.")}",
+                $"{s.Service} failed its health gate ({why}). {rollbackMsg}",
                 manual);
         }
 
-        var (rbOk, rbWhy) = await RollbackServiceAsync(runId, plan, s, repoTag, step, log, ct);
+        var (rbOk, rbWhy) = await RollbackServiceAsync(host, runId, plan, s, repoTag, step, log, ct);
         if (rbOk)
         {
             return new ServiceRun(RollbackRules.AfterRollback(true), $"{s.Service} failed its health gate ({why}) and was rolled back to the previous image, which is healthy again");
@@ -334,7 +325,7 @@ public sealed partial class RunExecutor
     }
 
     /// <summary>Re-tags the previous image and redeploys; asserts the image and re-runs the health gate (RT-06).</summary>
-    private async Task<(bool Ok, string Why)> RollbackServiceAsync(string runId, Plan plan, PlanService s, string repoTag, StepRunner step, Action<string> log, CancellationToken ct)
+    private async Task<(bool Ok, string Why)> RollbackServiceAsync(string host, string runId, Plan plan, PlanService s, string repoTag, StepRunner step, Action<string> log, CancellationToken ct)
     {
         var point = await rollback.GetAsync(ImageReferences.RollbackTag(plan.Target, s.Service, runId), ct);
         var oldId = point?.ImageId ?? s.FromImageId;
@@ -348,7 +339,7 @@ public sealed partial class RunExecutor
             before = [];
         }
 
-        var intent = await runs.AddIntentAsync(new NewIntent(runId, s.Service, "rollback", null, oldId, [.. before.Select(c => c.Id)]), Now(), CancellationToken.None);
+        var intent = await runs.AddIntentAsync(host, new NewIntent(runId, s.Service, "rollback", null, oldId, [.. before.Select(c => c.Id)]), Now(), CancellationToken.None);
         var result = await step.RunAsync("rollback", s.Service, async () =>
         {
             try
@@ -389,7 +380,7 @@ public sealed partial class RunExecutor
                 return ((Ok: false, Why: e.Message), (JsonObject?)null, true);
             }
         });
-        await runs.CompleteIntentAsync(intent, Now(), CancellationToken.None);
+        await runs.CompleteIntentAsync(host, intent, Now(), CancellationToken.None);
         return result;
     }
 
@@ -505,11 +496,11 @@ public sealed partial class RunExecutor
     }
 
     /// <summary>RT-08: a stale approval is never executed; a new request is created for the new plan.</summary>
-    private async Task<string> RequestAgainAsync(RunInfo old, RunMeta meta, Plan fresh)
+    private async Task<string> RequestAgainAsync(string host, RunInfo old, RunMeta meta, Plan fresh)
     {
         var id = Guid.NewGuid().ToString();
         var now = Now();
-        await runs.InsertAsync(
+        await runs.InsertAsync(host,
             new NewRun(
                 id,
                 "update",
@@ -539,13 +530,13 @@ public sealed partial class RunExecutor
 
     // ---- 10. record & notify ----------------------------------------------------------------------------------------------------
 
-    private async Task<string> RecordAsync(string runId, RunInfo run, Plan plan, string status, string? reason, List<ServiceResult> outcomes, List<string> guidance, IOperationContext ctx)
+    private async Task<string> RecordAsync(string runId, string host, RunInfo run, Plan plan, string status, string? reason, List<ServiceResult> outcomes, List<string> guidance)
     {
         var summary = ExecutionRules.Summary(status, plan.Target, outcomes.Count(o => o.Outcome == ServiceOutcomes.Updated), reason);
-        var step = await runs.StartStepAsync(runId, 9999, null, "record", Now(), CancellationToken.None);
-        await runs.FinishStepAsync(step, "succeeded", Obj(new { status }), Now(), CancellationToken.None);
-        ctx.ReleaseLock(); // the terminal status below is the signal that the next run may start
-        await FinishWithRetryAsync(runId, status, new RunResult(outcomes, summary), guidance.Count > 0 ? guidance : null, reason);
+        var step = await runs.StartStepAsync(host, runId, 9999, null, "record", Now(), CancellationToken.None);
+        await runs.FinishStepAsync(host, step, "succeeded", Obj(new { status }), Now(), CancellationToken.None);
+        // ctx.ReleaseLock() is called by the caller
+        await FinishWithRetryAsync(host, runId, status, new RunResult(outcomes, summary), guidance.Count > 0 ? guidance : null, reason);
         env.Invalidate();
         try
         {
@@ -562,7 +553,6 @@ public sealed partial class RunExecutor
             new { run = runId, status, planHash = plan.PlanHash, approvedPlanHash = run.ApprovedPlanHash, summary },
             null,
             CancellationToken.None);
-        ctx.Log($"run {runId} finished: {status}{(reason is null ? string.Empty : " — " + reason)}\n");
         notify.Notify(NotificationFor(runId, plan.Target, status, summary, guidance));
         return status;
     }
@@ -571,13 +561,13 @@ public sealed partial class RunExecutor
     /// F-07: the terminal status is what frees the "a run is active" gate; a transient database error must not leave the run
     /// <c>running</c> forever, so the write is retried and never tied to a cancellation token.
     /// </summary>
-    private async Task FinishWithRetryAsync(string runId, string status, RunResult result, IReadOnlyList<string>? guidance, string? reason)
+    private async Task FinishWithRetryAsync(string host, string runId, string status, RunResult result, IReadOnlyList<string>? guidance, string? reason)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                await runs.FinishAsync(runId, status, result, guidance, reason, Now(), CancellationToken.None);
+                await runs.FinishAsync(host, runId, status, result, guidance, reason, Now(), CancellationToken.None);
                 return;
             }
             catch (Exception e) when (attempt < 5 && e is not ProcessCrashedException)
@@ -609,7 +599,8 @@ public sealed partial class RunExecutor
     {
         ArgumentNullException.ThrowIfNull(actor);
         ArgumentNullException.ThrowIfNull(ctx);
-        var detail = await runs.GetAsync(runId, ct) ?? throw AppException.NotFound("Run");
+        var host = ctx.Host;
+        var detail = await runs.GetAsync(host, runId, ct) ?? throw AppException.NotFound("Run");
         var plan = detail.Plan ?? throw AppException.NotFound("Run plan");
         var points = (await rollback.ForRunAsync(runId, ct)).Where(p => only is null or { Count: 0 } || only.Contains(p.Service ?? string.Empty)).ToList();
         if (points.Count == 0)
@@ -618,7 +609,7 @@ public sealed partial class RunExecutor
         }
 
         using var owner = gate.Own(plan.Target);
-        var steps = new StepRunner(this, runId, 20_000);
+        var steps = new StepRunner(this, runId, host, 20_000);
         var failures = new List<string>();
 
         // reverse deployment order: dependents first, dependencies last
@@ -634,7 +625,7 @@ public sealed partial class RunExecutor
             }
 
             var before = await ServiceContainersAsync(plan.Target, service, ct);
-            var intent = await runs.AddIntentAsync(new NewIntent(runId, service, "rollback", null, p.ImageId, [.. before.Select(c => c.Id)]), Now(), CancellationToken.None);
+            var intent = await runs.AddIntentAsync(host, new NewIntent(runId, service, "rollback", null, p.ImageId, [.. before.Select(c => c.Id)]), Now(), CancellationToken.None);
             try
             {
                 await steps.RunAsync("restore", service, async () =>
@@ -680,7 +671,7 @@ public sealed partial class RunExecutor
                 failures.Add($"{service}: {e.Message}");
             }
 
-            await runs.CompleteIntentAsync(intent, Now(), CancellationToken.None);
+            await runs.CompleteIntentAsync(host, intent, Now(), CancellationToken.None);
         }
 
         env.Invalidate();

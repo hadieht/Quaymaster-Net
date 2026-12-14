@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Quaymaster.Api.Http;
+using Quaymaster.Application.Abstractions;
+using Quaymaster.Application.Configuration;
 using Quaymaster.Application.Docker;
 using Quaymaster.Application.Errors;
 using Quaymaster.Application.Events;
@@ -7,8 +9,8 @@ using Quaymaster.Application.Operations;
 using Quaymaster.Application.Stats;
 using Quaymaster.Application.Streaming;
 using Quaymaster.Application.Validation;
+using Quaymaster.Application.Maintenance;
 using Quaymaster.Domain.Identity;
-
 
 namespace Quaymaster.Api.Endpoints;
 
@@ -24,41 +26,49 @@ public static class StreamEndpoints
         ArgumentNullException.ThrowIfNull(api);
         var logs = api.MapGroup(string.Empty).RequireCapability(Capability.Logs);
 
-        api.MapGet("/stream/events", async (HttpContext http, [FromServices] ISseHub hub, [FromServices] IEventQueries events, [FromServices] Application.Streaming.Broadcaster<DockerEventRecord> feed) =>
+        api.MapGet("/stream/events", async (HttpContext http, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
             var sinceId = q.Number64InRange("sinceId", 0, long.MaxValue);
             q.ThrowIfInvalid();
+            var services = resolver.GetServices(hostName);
             var conn = hub.Open(http.RequireAuth());
             if (sinceId is { } since)
             {
-                var replay = await events.ListAsync(new EventQuery(200, null, since), http.RequestAborted);
+                var replay = await services.EventQueries.ListAsync(new EventQuery(200, null, since), http.RequestAborted);
                 foreach (var e in replay.Reverse())
                 {
                     conn.Send("docker-event", e);
                 }
             }
 
-            var sub = feed.Subscribe(e => conn.Send("docker-event", e));
+            var sub = services.EventFeed.Subscribe(e => conn.Send("docker-event", e));
             conn.OnClose(sub.Dispose);
             return new SseResult(conn);
         });
 
-        api.MapGet("/stream/stats", (HttpContext http, [FromServices] ISseHub hub, [FromServices] IStatsSampler stats, [FromServices] Application.Streaming.Broadcaster<StatsSampleEvent> feed) =>
-        {
-            var conn = hub.Open(http.RequireAuth());
-            conn.Send("snapshot", stats.Latest());
-            var sub = feed.Subscribe(e => conn.Send("stats", e));
-            conn.OnClose(sub.Dispose);
-            return new SseResult(conn);
-        });
-
-        logs.MapGet("/stream/logs/{reference}", async (HttpContext http, string reference, [FromServices] ISseHub hub, [FromServices] IContainerService containers) =>
+        api.MapGet("/stream/stats", (HttpContext http, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
+            var services = resolver.GetServices(hostName);
+            var conn = hub.Open(http.RequireAuth());
+            conn.Send("snapshot", services.StatsSampler.Latest());
+            var sub = services.StatsFeed.Subscribe(e => conn.Send("stats", e));
+            conn.OnClose(sub.Dispose);
+            return new SseResult(conn);
+        });
+
+        logs.MapGet("/stream/logs/{reference}", async (HttpContext http, string reference, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
+        {
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
             var tail = q.NumberInRange("tail", 0, 2000, 100) ?? 100;
             var timestamps = q.Enum("timestamps", "true", "false");
             q.ThrowIfInvalid();
+            var containers = resolver.GetServices(hostName).Containers;
 
             // resolve first so 404/400 are reported as normal JSON errors, before the stream is opened
             var container = await containers.ResolveAsync(reference, http.RequestAborted);
@@ -90,15 +100,20 @@ public static class StreamEndpoints
             return new SseResult(conn);
         });
 
-        api.MapGet("/stream/operations/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IOperationManager operations) =>
+        api.MapGet("/stream/operations/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
-            if (await operations.GetAsync(id, http.RequestAborted) is null)
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
+            var operations = resolver.GetServices(hostName).Operations;
+            if (await operations.GetAsync(hostName, id, http.RequestAborted) is null)
             {
                 throw AppException.NotFound("Operation");
             }
 
             var conn = hub.Open(http.RequireAuth());
             var sub = await operations.SubscribeAsync(
+                hostName,
                 id,
                 e =>
                 {
@@ -127,20 +142,29 @@ public static class StreamEndpoints
         });
 
         // Run progress: `snapshot` (one per recent run, oldest first), then `run` whenever a run changes (polled every 2 s).
-        api.MapGet("/stream/maintenance", async (HttpContext http, [FromServices] ISseHub hub, [FromServices] Application.Streaming.IMaintenanceStreamFeed feed) =>
+        api.MapGet("/stream/maintenance", async (HttpContext http, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
             var conn = hub.Open(http.RequireAuth());
-            await feed.AttachAsync(conn, http.RequestAborted);
+            var feed = resolver.GetServices(hostName).MaintenanceFeed;
+            await feed.AttachAsync(hostName, conn, http.RequestAborted);
             return new SseResult(conn);
         });
 
         // Live output of one run. A run id is also its operation id, so this is /stream/operations/:id with the run checked first;
         // a run whose operation record is gone (older than the operation history, or from before a restart) answers with its final status.
-        api.MapGet("/stream/maintenance/runs/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IOperationManager operations, [FromServices] Application.Maintenance.IRunService runs) =>
+        api.MapGet("/stream/maintenance/runs/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
-            var run = await runs.GetAsync(id, http.RequestAborted);
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
+            var operations = resolver.GetServices(hostName).Operations;
+            var runs = resolver.GetServices(hostName).RunService;
+            var run = await runs.GetAsync(hostName, id, http.RequestAborted);
             var conn = hub.Open(http.RequireAuth());
-            if (await operations.GetAsync(id, http.RequestAborted) is null)
+            if (await operations.GetAsync(hostName, id, http.RequestAborted) is null)
             {
                 conn.Send("status", new { status = run.Status, error = run.Reason });
                 conn.Close("operation finished");
@@ -148,6 +172,7 @@ public static class StreamEndpoints
             }
 
             var sub = await operations.SubscribeAsync(
+                hostName,
                 id,
                 e =>
                 {

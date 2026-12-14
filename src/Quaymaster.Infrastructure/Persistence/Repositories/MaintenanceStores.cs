@@ -113,6 +113,8 @@ internal sealed class RunSqlRow
     public long? FinishedAt { get; set; }
 
     public string Options { get; set; } = "{}";
+
+    public string Host { get; set; } = "local";
 }
 
 internal sealed class IntentSqlRow
@@ -340,10 +342,12 @@ internal sealed class ScheduleStore(IDbContextFactory<AppDbContext> factory) : I
 
 internal sealed class RunStore(IDbContextFactory<AppDbContext> factory) : IRunStore
 {
-    private const string Select = @"SELECT id AS Id, kind AS Kind, trigger AS Trigger, schedule_id AS ScheduleId, occurrence_utc AS OccurrenceUtc, window_id AS WindowId,
-        window_end_utc AS WindowEndUtc, target AS Target, status AS Status, reason AS Reason, plan AS Plan, plan_hash AS PlanHash, requested_by AS RequestedBy,
-        approval_expires_at AS ApprovalExpiresAt, approved_by AS ApprovedBy, approved_at AS ApprovedAt, approved_plan_hash AS ApprovedPlanHash,
-        result AS Result, guidance AS Guidance, created_at AS CreatedAt, started_at AS StartedAt, finished_at AS FinishedAt, options AS Options FROM runs";
+    private const string Select = @"
+SELECT id AS Id, kind AS Kind, trigger AS Trigger, schedule_id AS ScheduleId, occurrence_utc AS OccurrenceUtc, window_id AS WindowId,
+    window_end_utc AS WindowEndUtc, target AS Target, status AS Status, reason AS Reason, plan AS Plan, plan_hash AS PlanHash, requested_by AS RequestedBy,
+    approval_expires_at AS ApprovalExpiresAt, approved_by AS ApprovedBy, approved_at AS ApprovedAt, approved_plan_hash AS ApprovedPlanHash,
+    result AS Result, guidance AS Guidance, created_at AS CreatedAt, started_at AS StartedAt, finished_at AS FinishedAt, options AS Options, host AS Host
+FROM runs";
 
     private static RunInfo ToInfo(RunSqlRow r) => new()
     {
@@ -370,30 +374,30 @@ internal sealed class RunStore(IDbContextFactory<AppDbContext> factory) : IRunSt
         FinishedAt = MaintenanceJson.Iso(r.FinishedAt),
     };
 
-    public async Task InsertAsync(NewRun run, CancellationToken ct)
+    public async Task InsertAsync(string host, NewRun run, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(run);
         var plan = run.Plan is null ? null : JsonSerializer.Serialize(run.Plan, MaintenanceJson.Options);
         var options = run.Options.ToJsonString();
         await using var db = await factory.CreateDbContextAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync(
-            $@"INSERT INTO runs (id, kind, trigger, schedule_id, occurrence_utc, window_id, target, status, reason, plan, plan_hash, requested_by, approval_expires_at, options, created_at)
-               VALUES ({run.Id}, {run.Kind}, {run.Trigger}, {run.ScheduleId}, {run.OccurrenceUtc}, {run.WindowId}, {run.Target}, {run.Status}, {run.Reason}, {plan}, {run.Plan?.PlanHash}, {run.RequestedBy}, {run.ApprovalExpiresAt}, {options}, {run.CreatedAt})",
+            $@"INSERT INTO runs (id, kind, trigger, schedule_id, occurrence_utc, window_id, target, status, reason, plan, plan_hash, requested_by, approval_expires_at, options, created_at, host)
+               VALUES ({run.Id}, {run.Kind}, {run.Trigger}, {run.ScheduleId}, {run.OccurrenceUtc}, {run.WindowId}, {run.Target}, {run.Status}, {run.Reason}, {plan}, {run.Plan?.PlanHash}, {run.RequestedBy}, {run.ApprovalExpiresAt}, {options}, {run.CreatedAt}, {host})",
             ct);
     }
 
-    public async Task<RunMeta?> GetMetaAsync(string id, CancellationToken ct)
+    public async Task<RunMeta?> GetMetaAsync(string host, string id, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var r = await db.Database.SqlQueryRaw<RunSqlRow>(Select + " WHERE id = {0}", id).FirstOrDefaultAsync(ct);
+        var r = await db.Database.SqlQueryRaw<RunSqlRow>(Select + " WHERE id = {0} AND host = {1}", id, host).FirstOrDefaultAsync(ct);
         return r is null ? null : new RunMeta(JsonNode.Parse(r.Options) as JsonObject ?? [], r.ApprovalExpiresAt, r.StartedAt, r.WindowEndUtc, r.WindowId, r.ScheduleId);
     }
 
-    public async Task<IReadOnlyList<RunInfo>> ListAsync(int limit, string? status, string? target, CancellationToken ct)
+    public async Task<IReadOnlyList<RunInfo>> ListAsync(string host, int limit, string? status, string? target, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var sql = Select + " WHERE 1 = 1";
-        var args = new List<object>();
+        var sql = Select + " WHERE host = {0}";
+        var args = new List<object> { host };
         if (status is not null)
         {
             sql += " AND status = {" + args.Count + "}";
@@ -412,72 +416,72 @@ internal sealed class RunStore(IDbContextFactory<AppDbContext> factory) : IRunSt
         return [.. rows.Select(ToInfo)];
     }
 
-    public async Task<RunInfo?> RunningAsync(CancellationToken ct)
+    public async Task<RunInfo?> RunningAsync(string host, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var r = await db.Database.SqlQueryRaw<RunSqlRow>(Select + " WHERE status = 'running' LIMIT 1").FirstOrDefaultAsync(ct);
+        var r = await db.Database.SqlQueryRaw<RunSqlRow>(Select + " WHERE status = 'running' AND host = {0} LIMIT 1", host).FirstOrDefaultAsync(ct);
         return r is null ? null : ToInfo(r);
     }
 
-    public async Task<bool> ApproveAsync(string id, string by, string planHash, long now, CancellationToken ct)
+    public async Task<bool> ApproveAsync(string host, string id, string by, string planHash, long now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         return await db.Database.ExecuteSqlInterpolatedAsync(
-            $"UPDATE runs SET status = 'approved', approved_by = {by}, approved_at = {now}, approved_plan_hash = {planHash} WHERE id = {id} AND status = 'awaiting_approval'", ct) > 0;
+            $"UPDATE runs SET status = 'approved', approved_by = {by}, approved_at = {now}, approved_plan_hash = {planHash} WHERE id = {id} AND host = {host} AND status = 'awaiting_approval'", ct) > 0;
     }
 
-    public async Task<bool> MarkRunningAsync(string id, long now, CancellationToken ct)
+    public async Task<bool> MarkRunningAsync(string host, string id, long now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        return await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE runs SET status = 'running', started_at = {now} WHERE id = {id} AND status = 'approved'", ct) > 0;
+        return await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE runs SET status = 'running', started_at = {now} WHERE id = {id} AND host = {host} AND status = 'approved'", ct) > 0;
     }
 
-    public async Task SetWindowEndAsync(string id, long windowEndUtc, CancellationToken ct)
+    public async Task SetWindowEndAsync(string host, string id, long windowEndUtc, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE runs SET window_end_utc = {windowEndUtc} WHERE id = {id}", ct);
+        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE runs SET window_end_utc = {windowEndUtc} WHERE id = {id} AND host = {host}", ct);
     }
 
-    public async Task FinishAsync(string id, string status, RunResult? result, IReadOnlyList<string>? guidance, string? reason, long now, CancellationToken ct)
+    public async Task FinishAsync(string host, string id, string status, RunResult? result, IReadOnlyList<string>? guidance, string? reason, long now, CancellationToken ct)
     {
         var res = result is null ? null : JsonSerializer.Serialize(result, MaintenanceJson.Options);
         var guide = guidance is null ? null : JsonSerializer.Serialize(guidance, MaintenanceJson.Options);
         await using var db = await factory.CreateDbContextAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync(
-            $"UPDATE runs SET status = {status}, result = {res}, guidance = {guide}, reason = {reason}, finished_at = {now} WHERE id = {id}", ct);
+            $"UPDATE runs SET status = {status}, result = {res}, guidance = {guide}, reason = {reason}, finished_at = {now} WHERE id = {id} AND host = {host}", ct);
     }
 
-    public async Task<IReadOnlyList<RunInfo>> ExpireApprovalsAsync(long now, CancellationToken ct)
+    public async Task<IReadOnlyList<RunInfo>> ExpireApprovalsAsync(string host, long now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var rows = await db.Database.SqlQueryRaw<RunSqlRow>(
-            Select + " WHERE status = 'awaiting_approval' AND approval_expires_at IS NOT NULL AND approval_expires_at <= {0}", now).ToListAsync(ct);
+            Select + " WHERE status = 'awaiting_approval' AND approval_expires_at IS NOT NULL AND approval_expires_at <= {0} AND host = {1}", now, host).ToListAsync(ct);
         if (rows.Count > 0)
         {
             await db.Database.ExecuteSqlInterpolatedAsync(
-                $"UPDATE runs SET status = 'skipped', finished_at = {now}, reason = 'approval expired' WHERE status = 'awaiting_approval' AND approval_expires_at IS NOT NULL AND approval_expires_at <= {now}", ct);
+                $"UPDATE runs SET status = 'skipped', finished_at = {now}, reason = 'approval expired' WHERE status = 'awaiting_approval' AND approval_expires_at IS NOT NULL AND approval_expires_at <= {now} AND host = {host}", ct);
         }
 
         return [.. rows.Select(ToInfo)];
     }
 
-    public async Task<IReadOnlyList<RunInfo>> InterruptRunningAsync(long now, CancellationToken ct)
+    public async Task<IReadOnlyList<RunInfo>> InterruptRunningAsync(string host, long now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var rows = await db.Database.SqlQueryRaw<RunSqlRow>(Select + " WHERE status = 'running' ORDER BY created_at").ToListAsync(ct);
+        var rows = await db.Database.SqlQueryRaw<RunSqlRow>(Select + " WHERE status = 'running' AND host = {0} ORDER BY created_at", host).ToListAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync(
-            $"UPDATE runs SET status = 'interrupted', finished_at = {now}, reason = 'Quaymaster stopped while this run was in progress' WHERE status = 'running'", ct);
+            $"UPDATE runs SET status = 'interrupted', finished_at = {now}, reason = 'Quaymaster stopped while this run was in progress' WHERE status = 'running' AND host = {host}", ct);
         return [.. rows.Select(ToInfo)];
     }
 
-    public async Task<int> InterruptApprovedAsync(long now, CancellationToken ct)
+    public async Task<int> InterruptApprovedAsync(string host, long now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         return await db.Database.ExecuteSqlInterpolatedAsync(
-            $"UPDATE runs SET status = 'interrupted', finished_at = {now}, reason = 'Quaymaster stopped before this approved run started; nothing was changed' WHERE status = 'approved'", ct);
+            $"UPDATE runs SET status = 'interrupted', finished_at = {now}, reason = 'Quaymaster stopped before this approved run started; nothing was changed' WHERE status = 'approved' AND host = {host}", ct);
     }
 
-    public async Task<int> StartStepAsync(string runId, int seq, string? service, string stepName, long now, CancellationToken ct)
+    public async Task<int> StartStepAsync(string host, string runId, int seq, string? service, string stepName, long now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await db.Database.OpenConnectionAsync(ct);
@@ -486,20 +490,20 @@ internal sealed class RunStore(IDbContextFactory<AppDbContext> factory) : IRunSt
         return (int)(await db.Database.SqlQueryRaw<long>("SELECT last_insert_rowid() AS Value").ToListAsync(ct))[0];
     }
 
-    public async Task FinishStepAsync(int stepId, string status, JsonObject? detail, long now, CancellationToken ct)
+    public async Task FinishStepAsync(string host, int stepId, string status, JsonObject? detail, long now, CancellationToken ct)
     {
         var d = detail?.ToJsonString();
         await using var db = await factory.CreateDbContextAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE run_steps SET status = {status}, finished_at = {now}, detail = {d} WHERE id = {stepId}", ct);
     }
 
-    public async Task FailOpenStepsAsync(string runId, long now, CancellationToken ct)
+    public async Task FailOpenStepsAsync(string host, string runId, long now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE run_steps SET status = 'failed', finished_at = {now} WHERE run_id = {runId} AND status = 'running'", ct);
     }
 
-    public async Task<long> AddIntentAsync(NewIntent intent, long now, CancellationToken ct)
+    public async Task<long> AddIntentAsync(string host, NewIntent intent, long now, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(intent);
         var ids = JsonSerializer.Serialize(intent.ContainerIdsBefore, MaintenanceJson.Options);
@@ -510,26 +514,26 @@ internal sealed class RunStore(IDbContextFactory<AppDbContext> factory) : IRunSt
         return (await db.Database.SqlQueryRaw<long>("SELECT last_insert_rowid() AS Value").ToListAsync(ct))[0];
     }
 
-    public async Task CompleteIntentAsync(long id, long now, CancellationToken ct)
+    public async Task CompleteIntentAsync(string host, long id, long now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE intents SET completed_at = {now} WHERE id = {id}", ct);
     }
 
-    public async Task<IReadOnlyList<IntentInfo>> OpenIntentsAsync(string? operationId, CancellationToken ct)
+    public async Task<IReadOnlyList<IntentInfo>> OpenIntentsAsync(string host, string? operationId, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        const string cols = "SELECT id AS Id, operation_id AS OperationId, service AS Service, action AS Action, from_image AS FromImage, to_image AS ToImage, container_ids_before AS ContainerIdsBefore FROM intents WHERE completed_at IS NULL";
+        const string cols = "SELECT i.id AS Id, i.operation_id AS OperationId, i.service AS Service, i.action AS Action, i.from_image AS FromImage, i.to_image AS ToImage, i.container_ids_before AS ContainerIdsBefore FROM intents i JOIN runs r ON i.operation_id = r.id WHERE i.completed_at IS NULL AND r.host = {0}";
         var rows = operationId is null
-            ? await db.Database.SqlQueryRaw<IntentSqlRow>(cols + " ORDER BY id").ToListAsync(ct)
-            : await db.Database.SqlQueryRaw<IntentSqlRow>(cols + " AND operation_id = {0} ORDER BY id", operationId).ToListAsync(ct);
+            ? await db.Database.SqlQueryRaw<IntentSqlRow>(cols + " ORDER BY i.id", host).ToListAsync(ct)
+            : await db.Database.SqlQueryRaw<IntentSqlRow>(cols + " AND i.operation_id = {1} ORDER BY i.id", host, operationId).ToListAsync(ct);
         return [.. rows.Select(r => new IntentInfo(r.Id, r.OperationId, r.Service, r.Action, r.FromImage, r.ToImage, JsonSerializer.Deserialize<List<string>>(r.ContainerIdsBefore, MaintenanceJson.Options) ?? []))];
     }
 
-    public async Task<RunDetail?> GetAsync(string id, CancellationToken ct)
+    public async Task<RunDetail?> GetAsync(string host, string id, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var r = await db.Database.SqlQueryRaw<RunSqlRow>(Select + " WHERE id = {0}", id).FirstOrDefaultAsync(ct);
+        var r = await db.Database.SqlQueryRaw<RunSqlRow>(Select + " WHERE id = {0} AND host = {1}", id, host).FirstOrDefaultAsync(ct);
         if (r is null)
         {
             return null;

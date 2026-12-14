@@ -219,7 +219,7 @@ public class StatsMathTests
         var acc = new MinuteAccumulator(1, "web", a);
         acc.Add(new Sample(a.Point with { Cpu = 10, MemUsage = 100 }, 0));
         acc.Add(new Sample(a.Point with { Cpu = 30, MemUsage = 300, NetRx = 99 }, 0));
-        var row = acc.ToRow("id");
+        var row = acc.ToRow("default", "id");
         row.Samples.Should().Be(2);
         row.CpuAvg.Should().Be(20);
         row.CpuMax.Should().Be(30);

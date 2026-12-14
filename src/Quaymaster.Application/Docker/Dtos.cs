@@ -53,6 +53,9 @@ public sealed record ContainerSummaryDto
     /// <summary>Only present on the list endpoint (null when the container never started).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? StartedAt { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Host { get; init; }
 }
 
 public sealed record ContainerDetailDto(ContainerSummaryDto? Summary, JsonNode? Inspect);
@@ -85,7 +88,8 @@ public sealed record DockerEventRecord(
     string? Project,
     string? Service,
     IReadOnlyDictionary<string, string> Attributes,
-    bool Synthetic);
+    bool Synthetic,
+    string? Host = null);
 
 public sealed record EventsDto(IReadOnlyList<DockerEventRecord> Events);
 
@@ -101,7 +105,8 @@ public sealed record OperationInfoDto(
     string Actor,
     string? ComposeVersion,
     string Output,
-    string? Error);
+    string? Error,
+    string? Host = null);
 
 public sealed record OperationsDto(IReadOnlyList<OperationInfoDto> Operations);
 
@@ -122,7 +127,22 @@ public sealed record HostMetricsDto(
     long MemAvailable,
     double UptimeSeconds,
     HostRootDto? DockerRoot,
-    string? DockerRootError);
+    string? DockerRootError,
+    string? Host = null);
+
+public sealed record HostInfoDto(
+    string Name,
+    string Endpoint,
+    string Docker, // "ok" or "unreachable"
+    string EngineVersion,
+    string ApiVersion,
+    int? ContainersRunning,
+    int? ContainersTotal,
+    int? Images,
+    int? Cpus,
+    long? MemoryTotal,
+    string? SelfContainerId,
+    string? SelfProject);
 
 public sealed record ImageContainerDto(string Id, string Name, string State, string? ComposeProject, string? ComposeService);
 
@@ -134,7 +154,8 @@ public sealed record ImageSummaryDto(
     long Size,
     string CreatedAt,
     IReadOnlyList<ImageContainerDto> Containers,
-    bool InUse);
+    bool InUse,
+    string? Host = null);
 
 public sealed record VolumeSummaryDto(
     string Name,
@@ -145,7 +166,8 @@ public sealed record VolumeSummaryDto(
     string? ComposeProject,
     IReadOnlyList<string> UsedBy,
     bool Anonymous,
-    long? Size);
+    long? Size,
+    string? Host = null);
 
 public sealed record NetworkSummaryDto(
     string Id,
@@ -155,7 +177,8 @@ public sealed record NetworkSummaryDto(
     bool Internal,
     string? ComposeProject,
     IReadOnlyList<string> Containers,
-    IReadOnlyDictionary<string, string> Labels);
+    IReadOnlyDictionary<string, string> Labels,
+    string? Host = null);
 
 public sealed record DiskUsageImagesDto(int Count, long LayersSize, long TotalSize, int UnusedCount);
 
@@ -181,7 +204,8 @@ public sealed record RollupDto(
     [property: JsonPropertyName("net_rx")] long NetRx,
     [property: JsonPropertyName("net_tx")] long NetTx,
     [property: JsonPropertyName("blk_read")] long BlkRead,
-    [property: JsonPropertyName("blk_write")] long BlkWrite);
+    [property: JsonPropertyName("blk_write")] long BlkWrite,
+    string? Host = null);
 
 public sealed record MonitorSettingsDto(
     bool Enabled,

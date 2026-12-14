@@ -228,7 +228,7 @@ public sealed class StandaloneAndStreamTests : IDisposable
         _h.Factory.Time.Advance(TimeSpan.FromHours(73));
         await _h.Factory.Services.GetRequiredService<IMonitorEvaluator>().TickAsync(default);
         sink.Events.Should().Contain(e => e.Type == "run.skipped" && e.DedupeKey == $"expired:{runId}");
-        (await _h.Factory.Services.GetRequiredService<IRunStore>().GetAsync(runId, default))!.Info.Status.Should().Be("skipped"); // read through the store: the admin session itself expired with the clock
+        (await _h.Factory.Services.GetRequiredService<IRunStore>().GetAsync("local", runId, default))!.Info.Status.Should().Be("skipped"); // read through the store: the admin session itself expired with the clock
     }
 
     private sealed class CapturingSink : INotificationSink

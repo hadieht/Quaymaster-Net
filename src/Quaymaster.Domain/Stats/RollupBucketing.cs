@@ -71,7 +71,7 @@ public static class RollupBucketing
                 i++;
             }
 
-            result.Add(new RollupRow(first.ContainerId, start, last.Name, samples, cpu / weight, cpuMax, mem / weight, memMax, rx, tx, br, bw));
+            result.Add(new RollupRow(first.Host, first.ContainerId, start, last.Name, samples, cpu / weight, cpuMax, mem / weight, memMax, rx, tx, br, bw));
         }
 
         return result;

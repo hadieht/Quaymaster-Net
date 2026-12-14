@@ -276,7 +276,7 @@ public class RunExecutorTests
         (await w.RunAsync(id)).Should().Be("approval_stale");
 
         (await w.DetailAsync(id)).Info.Status.Should().Be("approval_stale", "never stuck in 'running'");
-        (await w.Runs.RunningAsync(default)).Should().BeNull();
+        (await w.Runs.RunningAsync("test-host", CancellationToken.None)).Should().BeNull();
     }
 
     [Fact]
@@ -306,7 +306,7 @@ public class RunExecutorTests
         d.Info.Reason.Should().Contain("The plan changed since it was approved").And.Contain("target digest moved").And.Contain("A new approval request was created");
         w.Images.Log.Should().BeEmpty("nothing was pulled, tagged or recreated");
         w.Env.Ups.Should().BeEmpty();
-        var again = (await w.Runs.ListAsync(10, "awaiting_approval", "shop", default)).Single();
+        var again = (await w.Runs.ListAsync("test-host", 10, "awaiting_approval", "shop", CancellationToken.None)).Single();
         again.PlanHash.Should().Be(w.CurrentPlan.PlanHash);
         again.Reason.Should().Contain(id);
         w.Notes.Types.Should().Contain("maintenance.awaiting_approval");
@@ -355,13 +355,13 @@ public class RunExecutorTests
     public async Task A_closed_window_skips_the_run_and_a_window_that_closes_mid_rollout_skips_the_rest()
     {
         var w = TwoServices();
-        w.Windows.GetAsync("win", default).ReturnsForAnyArgs(Task.FromResult<WindowRecord?>(null));
+        w.Windows.GetAsync("win", CancellationToken.None).ReturnsForAnyArgs(Task.FromResult<WindowRecord?>(null));
         var closed = await w.ApprovedRunAsync(windowId: "win");
         (await w.RunAsync(closed)).Should().Be("skipped");
         w.Env.Ups.Should().BeEmpty();
 
         var w2 = TwoServices();
-        w2.Windows.GetAsync("win", default).ReturnsForAnyArgs(Task.FromResult<WindowRecord?>(new WindowRecord("win", "now", [0, 1, 2, 3, 4, 5, 6], "11:59", "12:02", "UTC", true, 0)));
+        w2.Windows.GetAsync("win", CancellationToken.None).ReturnsForAnyArgs(Task.FromResult<WindowRecord?>(new WindowRecord("win", "now", [0, 1, 2, 3, 4, 5, 6], "11:59", "12:02", "UTC", true, 0)));
         var id = await w2.ApprovedRunAsync(windowId: "win");
         w2.Hooks.OnStep = (_, step, service, phase) =>
         {
@@ -390,7 +390,7 @@ public class RunExecutorTests
         var id = await w.ApprovedRunAsync();
         var ctx = new FakeOperationContext { ShuttingDown = true };
 
-        (await w.Executor.ExecuteAsync(id, ctx, default)).Should().Be("skipped");
+        (await w.Executor.ExecuteAsync(id, ctx, CancellationToken.None)).Should().Be("skipped");
 
         w.Env.Ups.Should().BeEmpty();
         (await w.DetailAsync(id)).Info.Result!.Services.Should().OnlyContain(s => s.Outcome == "skipped");
@@ -435,7 +435,7 @@ public class RunExecutorTests
 
         // the new process starts: the container was recreated on the new image but its health never confirmed
         var recovery = new RunRecoveryService(w.Runs, w.Env, w.Notes, w.Gateway, w.Clock);
-        (await recovery.RecoverAsync(default)).Should().Be(1);
+        (await recovery.RecoverAsync("test-host", CancellationToken.None)).Should().Be(1);
 
         var d = await w.DetailAsync(id);
         d.Info.Status.Should().Be("interrupted");
@@ -445,7 +445,7 @@ public class RunExecutorTests
         d.Steps.Where(s => s.Step == "health").Should().OnlyContain(s => s.Status == "failed", "open steps are failed");
         w.Runs.IntentsOpen.Should().Be(0);
         w.Notes.Types.Should().Contain("run.interrupted");
-        (await w.Runs.ListAsync(10, "approved", null, default)).Should().BeEmpty("never resumed");
+        (await w.Runs.ListAsync("test-host", 10, "approved", null, CancellationToken.None)).Should().BeEmpty("never resumed");
     }
 
     [Fact]
@@ -465,7 +465,7 @@ public class RunExecutorTests
         };
         await ((Func<Task>)(() => w.RunAsync(id))).Should().ThrowAsync<ProcessCrashedException>();
 
-        await new RunRecoveryService(w.Runs, w.Env, w.Notes, w.Gateway, w.Clock).RecoverAsync(default);
+        await new RunRecoveryService(w.Runs, w.Env, w.Notes, w.Gateway, w.Clock).RecoverAsync("test-host", CancellationToken.None);
 
         var g = (await w.DetailAsync(id)).Info.Guidance!;
         g.Should().Contain("Put the shared tag back on the previous image:");
@@ -483,7 +483,7 @@ public class RunExecutorTests
         await w.RunAsync(id);
         w.Env.Ups.Clear();
 
-        await w.Executor.RestoreAsync(id, null, new Quaymaster.Application.Auth.Actor("admin", null), new FakeOperationContext(), default);
+        await w.Executor.RestoreAsync(id, null, new Quaymaster.Application.Auth.Actor("admin", null), new FakeOperationContext(), CancellationToken.None);
 
         w.Env.Ups.Should().Equal("web", "db");
         w.Env.Services.Values.Should().OnlyContain(s => s.Image == RunWorld.Old);
@@ -492,7 +492,7 @@ public class RunExecutorTests
         w.Notes.Types.Should().Contain("run.rolled_back");
 
         w.Env.Ups.Clear();
-        await w.Executor.RestoreAsync(id, ["db"], new Quaymaster.Application.Auth.Actor("admin", null), new FakeOperationContext(), default);
+        await w.Executor.RestoreAsync(id, ["db"], new Quaymaster.Application.Auth.Actor("admin", null), new FakeOperationContext(), CancellationToken.None);
         w.Env.Ups.Should().Equal("db");
     }
 
@@ -504,7 +504,7 @@ public class RunExecutorTests
         await w.RunAsync(id);
         w.Env.Drift = true;
 
-        var act = () => w.Executor.RestoreAsync(id, null, new Quaymaster.Application.Auth.Actor("admin", null), new FakeOperationContext(), default);
+        var act = () => w.Executor.RestoreAsync(id, null, new Quaymaster.Application.Auth.Actor("admin", null), new FakeOperationContext(), CancellationToken.None);
         (await act.Should().ThrowAsync<AppException>()).Which.Message.Should().Contain("configuration changed");
     }
 

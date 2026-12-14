@@ -15,6 +15,10 @@ public interface IStatsSampler
     IReadOnlyList<StatsPoint> History(string containerId);
 
     IReadOnlyDictionary<string, StatsPoint> Latest();
+
+    Task<int> PruneAsync(long olderThanMinute, CancellationToken ct);
+
+    IAsyncEnumerable<RollupRow> StreamAsync(long sinceMinute, long untilMinute, CancellationToken ct);
 }
 
 /// <summary>
@@ -29,7 +33,8 @@ public sealed partial class StatsSampler(
     QmConfig config,
     Broadcaster<StatsSampleEvent> feed,
     TimeProvider time,
-    ILogger<StatsSampler> log) : IQMBackgroundTask, IStatsSampler
+    ILogger<StatsSampler> log,
+    string host) : IQMBackgroundTask, IStatsSampler
 {
     public const int RingSize = 360;
 
@@ -38,6 +43,7 @@ public sealed partial class StatsSampler(
     private readonly Dictionary<string, List<StatsPoint>> _ring = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MinuteAccumulator> _acc = new(StringComparer.Ordinal);
     private int _running;
+    private readonly string _host = host;
 
     public string Name => "stats-sampler";
 
@@ -191,7 +197,7 @@ public sealed partial class StatsSampler(
 
         if (finished is not null)
         {
-            PersistFireAndForget([finished.ToRow(id)]);
+            PersistFireAndForget([finished.ToRow(_host, id)]);
         }
 
         feed.Publish(new StatsSampleEvent(id, name, point));
@@ -202,7 +208,7 @@ public sealed partial class StatsSampler(
         {
             try
             {
-                await store.UpsertManyAsync(rows, CancellationToken.None);
+                await store.UpsertManyAsync(_host, rows, CancellationToken.None);
             }
 #pragma warning disable CA1031
             catch (Exception e)
@@ -223,7 +229,7 @@ public sealed partial class StatsSampler(
             {
                 if (all || a.Minute < nowMin)
                 {
-                    rows.Add(a.ToRow(id));
+                    rows.Add(a.ToRow(_host, id));
                     _acc.Remove(id);
                 }
             }
@@ -236,7 +242,7 @@ public sealed partial class StatsSampler(
 
         try
         {
-            await store.UpsertManyAsync(rows, CancellationToken.None);
+            await store.UpsertManyAsync(_host, rows, CancellationToken.None);
         }
 #pragma warning disable CA1031
         catch (Exception e)
@@ -245,6 +251,11 @@ public sealed partial class StatsSampler(
             Log.PersistFailed(log, e);
         }
     }
+
+    public Task<int> PruneAsync(long olderThanMinute, CancellationToken ct) => store.PruneAsync(_host, olderThanMinute, ct);
+
+    public IAsyncEnumerable<RollupRow> StreamAsync(long sinceMinute, long untilMinute, CancellationToken ct) =>
+        store.StreamAsync(_host, sinceMinute, untilMinute, ct);
 
     private static partial class Log
     {

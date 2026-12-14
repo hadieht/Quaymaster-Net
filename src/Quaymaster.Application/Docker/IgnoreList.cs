@@ -16,7 +16,7 @@ public interface IIgnoreList
     IReadOnlyList<IgnoredEntryDto> All { get; }
 
     /// <summary>Reloads from the store when the cached copy is older than a couple of seconds (or <paramref name="force"/>).</summary>
-    Task RefreshAsync(CancellationToken ct, bool force = false);
+    Task RefreshAsync(string host, CancellationToken ct, bool force = false);
 
     bool IsProjectIgnored(string name, string? workingDir);
 
@@ -34,14 +34,14 @@ public sealed class IgnoreList(IIgnoreStore store, TimeProvider time) : IIgnoreL
 
     public IReadOnlyList<IgnoredEntryDto> All => Volatile.Read(ref _entries);
 
-    public async Task RefreshAsync(CancellationToken ct, bool force = false)
+    public async Task RefreshAsync(string host, CancellationToken ct, bool force = false)
     {
         if (!force && time.GetUtcNow() - _loadedAt < Ttl)
         {
             return;
         }
 
-        var list = await store.ListAsync(ct);
+        var list = await store.ListAsync(host, ct);
         Volatile.Write(ref _entries, list);
         _loadedAt = time.GetUtcNow();
     }

@@ -2,7 +2,7 @@ using Quaymaster.Domain.Stats;
 
 namespace Quaymaster.Application.Docker;
 
-public sealed record IgnoredEntryDto(long Id, string Kind, string Name, string WorkingDir, string IgnoredAt, string IgnoredBy);
+public sealed record IgnoredEntryDto(long Id, string Kind, string Name, string WorkingDir, string IgnoredAt, string IgnoredBy, string Host);
 
 public sealed record NewEvent(
     long Ts,
@@ -14,9 +14,10 @@ public sealed record NewEvent(
     string? Project,
     string? Service,
     IReadOnlyDictionary<string, string> Attributes,
-    bool Synthetic);
+    bool Synthetic,
+    string Host = "local");
 
-public sealed record EventQuery(int Limit, long? BeforeId = null, long? SinceId = null, string? ContainerId = null, string? Project = null);
+public sealed record EventQuery(int Limit, long? BeforeId = null, long? SinceId = null, string? ContainerId = null, string? Project = null, string? Host = null);
 
 public interface IEventStore
 {
@@ -27,19 +28,19 @@ public interface IEventStore
 
     Task<long?> LastTimestampAsync(CancellationToken ct);
 
-    Task<int> PruneAsync(long olderThanMs, CancellationToken ct);
+    Task<int> PruneAsync(string host, long olderThanMs, CancellationToken ct);
 }
 
 public interface IStatsStore
 {
-    Task UpsertManyAsync(IReadOnlyList<RollupRow> rows, CancellationToken ct);
+    Task UpsertManyAsync(string host, IReadOnlyList<RollupRow> rows, CancellationToken ct);
 
-    Task<IReadOnlyList<RollupRow>> HistoryAsync(string containerId, long sinceMinute, int limit, CancellationToken ct, long? untilMinute = null);
+    Task<IReadOnlyList<RollupRow>> HistoryAsync(string host, string containerId, long sinceMinute, int limit, CancellationToken ct, long? untilMinute = null);
 
     /// <summary>Streams every container's roll-ups in [since, until], ordered by container then minute (dashboard overview); never buffers the whole window.</summary>
-    IAsyncEnumerable<RollupRow> StreamAsync(long sinceMinute, long untilMinute, CancellationToken ct);
+    IAsyncEnumerable<RollupRow> StreamAsync(string host, long sinceMinute, long untilMinute, CancellationToken ct);
 
-    Task<int> PruneAsync(long olderThanMinute, CancellationToken ct);
+    Task<int> PruneAsync(string host, long olderThanMinute, CancellationToken ct);
 }
 
 public interface IKvStore
@@ -51,13 +52,13 @@ public interface IKvStore
 
 public interface IIgnoreStore
 {
-    Task<IReadOnlyList<IgnoredEntryDto>> ListAsync(CancellationToken ct);
+    Task<IReadOnlyList<IgnoredEntryDto>> ListAsync(string host, CancellationToken ct);
 
-    Task<IgnoredEntryDto> AddAsync(string kind, string name, string workingDir, string by, CancellationToken ct);
+    Task<IgnoredEntryDto> AddAsync(string host, string kind, string name, string workingDir, string by, CancellationToken ct);
 
-    Task<IgnoredEntryDto?> GetAsync(long id, CancellationToken ct);
+    Task<IgnoredEntryDto?> GetAsync(string host, long id, CancellationToken ct);
 
-    Task RemoveAsync(long id, CancellationToken ct);
+    Task RemoveAsync(string host, long id, CancellationToken ct);
 }
 
 public sealed record AuditEntryDto(long Id, string Time, string Actor, string? Ip, string Action, string? Target, object? Params, string Outcome, long? DurationMs);

@@ -74,22 +74,28 @@ public sealed partial class RunExecutor(
     public async Task<string> ExecuteAsync(string runId, IOperationContext ctx, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(ctx);
-        var detail = await runs.GetAsync(runId, ct) ?? throw AppException.NotFound("Run");
+        var host = ctx.Host;
+        if (!string.Equals(host, config.DefaultHost, StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.BadRequest($"Maintenance planning is not supported for host '{host}'; only the configured default host is available");
+        }
+
+        var detail = await runs.GetAsync(host, runId, ct) ?? throw AppException.NotFound("Run");
         var plan = detail.Plan ?? throw AppException.NotFound("Run plan");
         var info = detail.Info;
-        var meta = await runs.GetMetaAsync(runId, ct) ?? throw AppException.NotFound("Run");
+        var meta = await runs.GetMetaAsync(host, runId, ct) ?? throw AppException.NotFound("Run");
         if (info.Status != RunStatuses.Approved)
         {
             throw AppException.Conflict($"Run is {info.Status}, not approved");
         }
 
-        if (!await runs.MarkRunningAsync(runId, Now(), ct))
+        if (!await runs.MarkRunningAsync(host, runId, Now(), ct))
         {
             throw AppException.Conflict("Run is no longer approved");
         }
 
         using var owner = gate.Own(plan.Target);
-        var steps = new StepRunner(this, runId);
+        var steps = new StepRunner(this, runId, host);
         var outcomes = new List<ServiceResult>();
         var guidance = new List<string>();
         void Log(string text) => ctx.Log(text + "\n");
@@ -132,7 +138,7 @@ public sealed partial class RunExecutor(
                     }
 
                     end = span.End;
-                    await runs.SetWindowEndAsync(runId, span.End, CancellationToken.None);
+                    await runs.SetWindowEndAsync(host, runId, span.End, CancellationToken.None);
                 }
 
                 var p = await planner.PlanProjectAsync(Replan(), ct);
@@ -244,8 +250,8 @@ public sealed partial class RunExecutor(
                 foreach (var rest in plan.Services.Where(x => pending.Contains(x.Service)))
                 {
                     outcomes.Add(new ServiceResult(rest.Service, ServiceOutcomes.Skipped, why));
-                    var sid = await runs.StartStepAsync(runId, steps.Next(), rest.Service, "deploy", Now(), CancellationToken.None);
-                    await runs.FinishStepAsync(sid, "skipped", Obj(new { reason = stepReason }), Now(), CancellationToken.None);
+                    var sid = await runs.StartStepAsync(host, runId, steps.Next(), rest.Service, "deploy", Now(), CancellationToken.None);
+                    await runs.FinishStepAsync(host, sid, "skipped", Obj(new { reason = stepReason }), Now(), CancellationToken.None);
                 }
 
                 pending.Clear();
@@ -327,7 +333,7 @@ public sealed partial class RunExecutor(
                 {
                     try
                     {
-                        var newId = await RequestAgainAsync(info, meta, fresh);
+                        var newId = await RequestAgainAsync(host, info, meta, fresh);
                         reason = $"{e.Message}. A new approval request was created ({newId}).";
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException and not ProcessCrashedException)
@@ -354,7 +360,8 @@ public sealed partial class RunExecutor(
             guidance.Add("An unexpected error interrupted the run while services may have been changed. Check the services (docker compose ps / logs); the previous images are kept as recovery points - use Restore on this run to put them back.");
         }
 
-        return await RecordAsync(runId, info, plan, status, reason, outcomes, guidance, ctx);
+        ctx.ReleaseLock(); // the terminal status below is the signal that the next run may start
+        return await RecordAsync(runId, host, info, plan, status, reason, outcomes, guidance);
     }
 
     // ---- one service ----------------------------------------------------------------------------------------------------------
@@ -370,17 +377,37 @@ public sealed partial class RunExecutor(
         IOperationContext ctx,
         CancellationToken ct)
     {
+        var host = ctx.Host;
         // The write-ahead intent opens before the first side effect and completes only when the service outcome is final (healthy,
         // rolled back and re-verified, or left as is). A crash in between leaves it open so recovery can compare the live state
         // with from / to (RT-14).
         var intent = await runs.AddIntentAsync(
+            host,
             new NewIntent(runId, s.Service, "deploy", s.FromImageId, s.IsUpdate ? stagedImageId : null, [.. s.Containers.Select(c => c.Id)]),
             Now(),
             CancellationToken.None);
         // F-06: an unexpected exception leaves the intent OPEN on purpose: the service may be in any state and the restart
         // recovery reports exactly that (a closed intent would hide it)
-        var res = await DeployInnerAsync(runId, plan, s, target, stagedImageId, step, log, ctx, ct);
-        await runs.CompleteIntentAsync(intent, Now(), CancellationToken.None);
+        var res = await DeployInnerAsync(runId, host, plan, s, target, stagedImageId, step, log, ctx, ct);
+        await runs.CompleteIntentAsync(host, intent, Now(), CancellationToken.None);
         return res;
     }
+
+    private async Task<Plan?> TryReplanAsync(PlanRequest req)
+    {
+        try
+        {
+            return await planner.PlanProjectAsync(req, CancellationToken.None);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string OptionText(JsonObject options, string key) => options[key]?.GetValue<string>() ?? string.Empty;
+
+    private static List<string> OptionList(JsonObject options, string key) => options[key] is JsonArray arr ? [.. arr.Select(v => v?.GetValue<string>() ?? string.Empty)] : [];
+
+    private static bool OptionBool(JsonObject options, string key) => options[key] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
 }

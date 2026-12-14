@@ -27,6 +27,8 @@ internal sealed class FakeRunStore : IRunStore
     {
         public required NewRun New { get; init; }
 
+        public required string Host { get; init; }
+
         public string Status { get; set; } = "";
 
         public string? Reason { get; set; }
@@ -51,16 +53,16 @@ internal sealed class FakeRunStore : IRunStore
     }
 
     private readonly List<Row> _rows = [];
-    private readonly List<(long Id, NewIntent Intent, bool Done)> _intents = [];
+    private readonly List<(long Id, NewIntent Intent, bool Done, string Host)> _intents = [];
     private int _stepId;
 
     public int IntentsOpen => _intents.Count(i => !i.Done);
 
-    private Row Get(string id) => _rows.First(r => r.New.Id == id);
+    private Row Get(string host, string id) => _rows.First(r => r.New.Id == id && r.Host == host);
 
-    public Task InsertAsync(NewRun run, CancellationToken ct)
+    public Task InsertAsync(string host, NewRun run, CancellationToken ct)
     {
-        _rows.Add(new Row { New = run, Status = run.Status, Reason = run.Reason });
+        _rows.Add(new Row { Host = host, New = run, Status = run.Status, Reason = run.Reason });
         return Task.CompletedTask;
     }
 
@@ -91,30 +93,30 @@ internal sealed class FakeRunStore : IRunStore
         FinishedAt = Iso(r.FinishedAt),
     };
 
-    public Task<RunDetail?> GetAsync(string id, CancellationToken ct)
+    public Task<RunDetail?> GetAsync(string host, string id, CancellationToken ct)
     {
-        var r = _rows.FirstOrDefault(x => x.New.Id == id);
+        var r = _rows.FirstOrDefault(x => x.New.Id == id && x.Host == host);
         return Task.FromResult(r is null ? null : new RunDetail { Info = Info(r), Plan = r.New.Plan, Steps = [.. r.Steps] });
     }
 
-    public Task<RunMeta?> GetMetaAsync(string id, CancellationToken ct)
+    public Task<RunMeta?> GetMetaAsync(string host, string id, CancellationToken ct)
     {
-        var r = _rows.FirstOrDefault(x => x.New.Id == id);
+        var r = _rows.FirstOrDefault(x => x.New.Id == id && x.Host == host);
         return Task.FromResult(r is null ? null : new RunMeta(r.New.Options, r.New.ApprovalExpiresAt, r.StartedAt, r.WindowEnd, r.New.WindowId, r.New.ScheduleId));
     }
 
-    public Task<IReadOnlyList<RunInfo>> ListAsync(int limit, string? status, string? target, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<RunInfo>>([.. _rows.Where(r => (status is null || r.Status == status) && (target is null || r.New.Target == target)).Reverse().Take(limit).Select(Info)]);
+    public Task<IReadOnlyList<RunInfo>> ListAsync(string host, int limit, string? status, string? target, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<RunInfo>>([.. _rows.Where(r => r.Host == host && (status is null || r.Status == status) && (target is null || r.New.Target == target)).Reverse().Take(limit).Select(Info)]);
 
-    /// <summary>Pretends another run is executing right now (a foreign `running` row that is not part of the listed rows).</summary>
+    /// <summary>Pretends another run is executing right now (a foreign <c>running</c> row that is not part of the listed rows).</summary>
     public bool OtherRunExecuting { get; set; }
 
-    public Task<RunInfo?> RunningAsync(CancellationToken ct) =>
-        Task.FromResult(_rows.Where(r => r.Status == "running").Select(Info).FirstOrDefault() ?? (OtherRunExecuting ? new RunInfo { Id = "other", Kind = "compose", Trigger = "manual", Target = "other", RequestedBy = "admin", CreatedAt = "2026-01-01T00:00:00Z", Status = RunStatuses.Running } : null));
+    public Task<RunInfo?> RunningAsync(string host, CancellationToken ct) =>
+        Task.FromResult(_rows.Where(r => r.Host == host && r.Status == "running").Select(Info).FirstOrDefault() ?? (OtherRunExecuting ? new RunInfo { Id = "other", Kind = "compose", Trigger = "manual", Target = "other", RequestedBy = "admin", CreatedAt = "2026-01-01T00:00:00Z", Status = RunStatuses.Running } : null));
 
-    public Task<bool> ApproveAsync(string id, string by, string planHash, long now, CancellationToken ct)
+    public Task<bool> ApproveAsync(string host, string id, string by, string planHash, long now, CancellationToken ct)
     {
-        var r = Get(id);
+        var r = Get(host, id);
         if (r.Status != RunStatuses.AwaitingApproval)
         {
             return Task.FromResult(false);
@@ -124,9 +126,9 @@ internal sealed class FakeRunStore : IRunStore
         return Task.FromResult(true);
     }
 
-    public Task<bool> MarkRunningAsync(string id, long now, CancellationToken ct)
+    public Task<bool> MarkRunningAsync(string host, string id, long now, CancellationToken ct)
     {
-        var r = Get(id);
+        var r = Get(host, id);
         if (r.Status != RunStatuses.Approved)
         {
             return Task.FromResult(false);
@@ -136,16 +138,16 @@ internal sealed class FakeRunStore : IRunStore
         return Task.FromResult(true);
     }
 
-    public Task SetWindowEndAsync(string id, long windowEndUtc, CancellationToken ct)
+    public Task SetWindowEndAsync(string host, string id, long windowEndUtc, CancellationToken ct)
     {
-        Get(id).WindowEnd = windowEndUtc;
+        Get(host, id).WindowEnd = windowEndUtc;
         return Task.CompletedTask;
     }
 
     /// <summary>Number of upcoming <see cref="FinishAsync"/> calls that fail with a transient database error (F-07).</summary>
     public int FinishFailures { get; set; }
 
-    public Task FinishAsync(string id, string status, RunResult? result, IReadOnlyList<string>? guidance, string? reason, long now, CancellationToken ct)
+    public Task FinishAsync(string host, string id, string status, RunResult? result, IReadOnlyList<string>? guidance, string? reason, long now, CancellationToken ct)
     {
         if (FinishFailures > 0)
         {
@@ -153,14 +155,14 @@ internal sealed class FakeRunStore : IRunStore
             throw new InvalidOperationException("database is locked");
         }
 
-        var r = Get(id);
+        var r = Get(host, id);
         (r.Status, r.Result, r.Guidance, r.Reason, r.FinishedAt) = (status, result, guidance, reason, now);
         return Task.CompletedTask;
     }
 
-    public Task<IReadOnlyList<RunInfo>> ExpireApprovalsAsync(long now, CancellationToken ct)
+    public Task<IReadOnlyList<RunInfo>> ExpireApprovalsAsync(string host, long now, CancellationToken ct)
     {
-        var due = _rows.Where(r => r.Status == RunStatuses.AwaitingApproval && r.New.ApprovalExpiresAt is { } e && e <= now).ToList();
+        var due = _rows.Where(r => r.Host == host && r.Status == RunStatuses.AwaitingApproval && r.New.ApprovalExpiresAt is { } e && e <= now).ToList();
         foreach (var r in due)
         {
             (r.Status, r.FinishedAt, r.Reason) = (RunStatuses.Skipped, now, "approval expired");
@@ -169,9 +171,9 @@ internal sealed class FakeRunStore : IRunStore
         return Task.FromResult<IReadOnlyList<RunInfo>>([.. due.Select(Info)]);
     }
 
-    public Task<IReadOnlyList<RunInfo>> InterruptRunningAsync(long now, CancellationToken ct)
+    public Task<IReadOnlyList<RunInfo>> InterruptRunningAsync(string host, long now, CancellationToken ct)
     {
-        var running = _rows.Where(r => r.Status == RunStatuses.Running).ToList();
+        var running = _rows.Where(r => r.Host == host && r.Status == RunStatuses.Running).ToList();
         var infos = running.Select(Info).ToList();
         foreach (var r in running)
         {
@@ -181,9 +183,9 @@ internal sealed class FakeRunStore : IRunStore
         return Task.FromResult<IReadOnlyList<RunInfo>>(infos);
     }
 
-    public Task<int> InterruptApprovedAsync(long now, CancellationToken ct)
+    public Task<int> InterruptApprovedAsync(string host, long now, CancellationToken ct)
     {
-        var approved = _rows.Where(r => r.Status == RunStatuses.Approved).ToList();
+        var approved = _rows.Where(r => r.Host == host && r.Status == RunStatuses.Approved).ToList();
         foreach (var r in approved)
         {
             (r.Status, r.FinishedAt) = (RunStatuses.Interrupted, now);
@@ -192,16 +194,17 @@ internal sealed class FakeRunStore : IRunStore
         return Task.FromResult(approved.Count);
     }
 
-    public Task<int> StartStepAsync(string runId, int seq, string? service, string stepName, long now, CancellationToken ct)
+    public Task<int> StartStepAsync(string host, string runId, int seq, string? service, string stepName, long now, CancellationToken ct)
     {
         var id = ++_stepId;
-        Get(runId).Steps.Add(new RunStepDto(id, seq, service, stepName, "running", ImageReferences.Iso(now), null, null));
+        Get(host, runId).Steps.Add(new RunStepDto(id, seq, service, stepName, "running", ImageReferences.Iso(now), null, null));
         return Task.FromResult(id);
     }
 
-    public Task FinishStepAsync(int stepId, string status, JsonObject? detail, long now, CancellationToken ct)
+    public Task FinishStepAsync(string host, int stepId, string status, JsonObject? detail, long now, CancellationToken ct)
     {
-        foreach (var r in _rows)
+        var d = detail?.ToJsonString();
+        foreach (var r in _rows.Where(r => r.Host == host))
         {
             var i = r.Steps.FindIndex(s => s.Id == stepId);
             if (i >= 0)
@@ -213,9 +216,9 @@ internal sealed class FakeRunStore : IRunStore
         return Task.CompletedTask;
     }
 
-    public Task FailOpenStepsAsync(string runId, long now, CancellationToken ct)
+    public Task FailOpenStepsAsync(string host, string runId, long now, CancellationToken ct)
     {
-        var r = Get(runId);
+        var r = Get(host, runId);
         for (var i = 0; i < r.Steps.Count; i++)
         {
             if (r.Steps[i].Status == "running")
@@ -227,22 +230,22 @@ internal sealed class FakeRunStore : IRunStore
         return Task.CompletedTask;
     }
 
-    public Task<long> AddIntentAsync(NewIntent intent, long now, CancellationToken ct)
+    public Task<long> AddIntentAsync(string host, NewIntent intent, long now, CancellationToken ct)
     {
         var id = _intents.Count + 1L;
-        _intents.Add((id, intent, false));
+        _intents.Add((id, intent, false, host));
         return Task.FromResult(id);
     }
 
-    public Task CompleteIntentAsync(long id, long now, CancellationToken ct)
+    public Task CompleteIntentAsync(string host, long id, long now, CancellationToken ct)
     {
-        var i = _intents.FindIndex(x => x.Id == id);
+        var i = _intents.FindIndex(x => x.Id == id && x.Host == host);
         _intents[i] = _intents[i] with { Done = true };
         return Task.CompletedTask;
     }
 
-    public Task<IReadOnlyList<IntentInfo>> OpenIntentsAsync(string? operationId, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<IntentInfo>>([.. _intents.Where(i => !i.Done && (operationId is null || i.Intent.OperationId == operationId))
+    public Task<IReadOnlyList<IntentInfo>> OpenIntentsAsync(string host, string? operationId, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<IntentInfo>>([.. _intents.Where(i => i.Host == host && !i.Done && (operationId is null || i.Intent.OperationId == operationId))
             .Select(i => new IntentInfo(i.Id, i.Intent.OperationId, i.Intent.Service, i.Intent.Action, i.Intent.FromImage, i.Intent.ToImage, i.Intent.ContainerIdsBefore))]);
 }
 
@@ -279,6 +282,8 @@ internal sealed class CollectingSink : INotificationSink
 internal sealed class FakeOperationContext : IOperationContext
 {
     public string Id => "op";
+
+    public string Host { get; set; } = "test-host";
 
     public List<string> Output { get; } = [];
 
@@ -521,7 +526,7 @@ internal sealed class RunWorld
     {
         Env = new FakeEnv(Images);
         Config = QmConfigLoader.Load(
-            new Dictionary<string, string?> { ["QM_SECRET_KEY"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray()) },
+            new Dictionary<string, string?> { ["QM_SECRET_KEY"] = Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray()), ["QM_DEFAULT_HOST"] = "test-host" },
             new NoFiles());
         Gateway.Policy.Returns(new SafetyPolicy(new SafetyOptions(false, [], [], [])));
         Quarantine.AddAsync(default!, default!, default, default, default).ReturnsForAnyArgs(Task.FromResult(true));
@@ -590,14 +595,14 @@ internal sealed class RunWorld
     {
         var id = Guid.NewGuid().ToString();
         var now = Clock.GetUtcNow().ToUnixTimeMilliseconds();
-        await Runs.InsertAsync(new NewRun(id, "update", "manual", "shop", RunStatuses.AwaitingApproval, null, CurrentPlan, "admin", options ?? [], now, WindowId: windowId, ApprovalExpiresAt: now + 3_600_000), default);
-        (await Runs.ApproveAsync(id, "admin", approvedHash ?? CurrentPlan.PlanHash, now, default)).Should().BeTrue();
+        await Runs.InsertAsync("test-host", new NewRun(id, "update", "manual", "shop", RunStatuses.AwaitingApproval, null, CurrentPlan, "admin", options ?? [], now, WindowId: windowId, ApprovalExpiresAt: now + 3_600_000), default);
+        (await Runs.ApproveAsync("test-host", id, "admin", approvedHash ?? CurrentPlan.PlanHash, now, default)).Should().BeTrue();
         return id;
     }
 
     public Task<string> RunAsync(string runId) => Executor.ExecuteAsync(runId, new FakeOperationContext(), default);
 
-    public async Task<RunDetail> DetailAsync(string runId) => (await Runs.GetAsync(runId, default))!;
+    public async Task<RunDetail> DetailAsync(string runId) => (await Runs.GetAsync("test-host", runId, default))!;
 
     private sealed class NoFiles : IFileReader
     {

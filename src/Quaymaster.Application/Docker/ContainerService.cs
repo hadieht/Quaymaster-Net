@@ -72,7 +72,8 @@ public sealed class ContainerService(
     Scrubber scrubber,
     QmConfig config,
     Func<IRecreator> recreatorAccessor,
-    TimeProvider time) : IContainerService
+    TimeProvider time,
+    string host) : IContainerService
 {
     public static readonly IReadOnlyList<string> Actions = ["start", "stop", "restart", "kill", "pause", "unpause", "remove", "recreate"];
 
@@ -84,6 +85,7 @@ public sealed class ContainerService(
     private (DateTimeOffset At, IReadOnlyList<ContainerInfo> Value)? _cache;
     private Task<IReadOnlyList<ContainerInfo>>? _inflight;
     private readonly Dictionary<string, (DateTimeOffset At, ContainerExtras Value)> _extras = new(StringComparer.Ordinal);
+    private readonly string _host = host;
 
     public SafetyPolicy Policy => gateway.Policy;
 
@@ -99,7 +101,7 @@ public sealed class ContainerService(
     public async Task<IReadOnlyList<ContainerInfo>> ListRawAsync(bool fresh, CancellationToken ct)
     {
         var all = await ListRawAllAsync(fresh, ct);
-        await ignore.RefreshAsync(ct);
+        await ignore.RefreshAsync(_host, ct);
         return ignore.All.Count == 0 ? all : all.Where(c => !ignore.IsContainerIgnored(c.Name, c.Labels)).ToList();
     }
 
@@ -271,7 +273,7 @@ public sealed class ContainerService(
             throw AppException.NotFound("Container");
         }
 
-        await ignore.RefreshAsync(ct);
+        await ignore.RefreshAsync(_host, ct);
         if (ignore.IsContainerIgnored(name, labels))
         {
             throw new AppException(

@@ -17,6 +17,7 @@ using Quaymaster.Application.Storage;
 using Quaymaster.Application.Updates;
 using Quaymaster.Domain.Maintenance;
 using Quaymaster.Domain.Safety;
+using Quaymaster.Domain.Docker;
 using Xunit;
 
 namespace Quaymaster.UnitTests.Maintenance;
@@ -205,9 +206,9 @@ public class StandaloneExecutorTests
         public async Task<(string Status, RunDetail Detail)> RunAsync()
         {
             var id = Guid.NewGuid().ToString();
-            await Runs.InsertAsync(new NewRun(id, "update", "manual", "solo", RunStatuses.Approved, null, null, "admin", [], Clock.GetUtcNow().ToUnixTimeMilliseconds()), default);
-            var status = await Executor.ExecuteAsync(id, Prepared, "admin", new FakeOperationContext(), default);
-            return (status, (await Runs.GetAsync(id, default))!);
+            await Runs.InsertAsync("test-host", new NewRun(id, "update", "manual", "solo", RunStatuses.Approved, null, null, "admin", [], Clock.GetUtcNow().ToUnixTimeMilliseconds()), CancellationToken.None);
+            var status = await Executor.ExecuteAsync(id, Prepared, "admin", new FakeOperationContext(), CancellationToken.None);
+            return (status, (await Runs.GetAsync("test-host", id, CancellationToken.None))!);
         }
     }
 
@@ -380,11 +381,46 @@ public class MaintenanceMonitorTests
             Settings.GetAsync(default).ReturnsForAnyArgs(Task.FromResult(Monitors.Defaults with { UpcomingMaintenanceMinutes = 60 }));
             Schedules.ListAsync(default).ReturnsForAnyArgs(Task.FromResult<IReadOnlyList<ScheduleRecord>>([]));
             Updates.StatusesAsync(default, default).ReturnsForAnyArgs(Task.FromResult<IReadOnlyList<ImageUpdateStatusDto>>([]));
-            System.HostAsync(default).ReturnsForAnyArgs(Task.FromResult(new HostMetricsDto(1, [0.1], 8_000_000_000, 4_000_000_000, 100, new HostRootDto("/var/lib/docker", 100_000_000_000, 50_000_000_000), null)));
+            var hostMetrics = new HostMetricsDto(1, [0.1], 8_000_000_000, 4_000_000_000, 100, new HostRootDto("/var/lib/docker", 100_000_000_000, 50_000_000_000), null);
+            System.HostAsync(default).ReturnsForAnyArgs(Task.FromResult(hostMetrics));
+
+            // Mock the host service resolver to return the system service for each host
+            var resolver = Substitute.For<IHostServiceResolver>();
+            var systemService = System; // Use the already mocked ISystemService
+            var hostServices = new HostServices
+            {
+                Containers = null!,
+                Compose = null!,
+                Inventory = null!,
+                DiskUsage = null!,
+                StatsSampler = null!,
+                ImageOps = null!,
+                UpdateService = null!,
+                ImageCleanup = null!,
+                StorageCleanup = null!,
+                Queries = null!,
+                EventQueries = null!,
+                System = systemService,
+                Operations = null!,
+                Ignore = null!,
+                Monitors = null!,
+                EventFeed = null!,
+                StatsFeed = null!,
+                RunService = null!,
+                RunExecutor = null!,
+                RunRecovery = null!,
+                StandaloneService = null!,
+                MaintenanceFeed = null!,
+                BackgroundTasks = []
+            };
+            resolver.GetServices(Arg.Any<string>()).Returns(hostServices);
+            resolver.GetHosts().Returns(new Dictionary<string, HostConfig> { ["local"] = new HostConfig { Name = "local", Endpoint = "unix:///var/run/docker.sock", Engine = Substitute.For<IDockerEngine>(), SafetyPolicy = new SafetyPolicy(new SafetyOptions(false, [], [], [])) } });
+            resolver.DefaultHost.Returns("local");
+
             Kv.GetAsync(default!, default).ReturnsForAnyArgs(Task.FromResult<string?>(null));
-            Runs.ExpireApprovalsAsync(default).ReturnsForAnyArgs(Task.FromResult(0));
+            Runs.ExpireApprovalsAsync("local", CancellationToken.None).ReturnsForAnyArgs(Task.FromResult(0));
             var config = T4cConfig.Load(new Dictionary<string, string?> { ["QM_DISK_FLOOR_BYTES"] = diskFloor.ToString(global::System.Globalization.CultureInfo.InvariantCulture) });
-            Monitor = new MaintenanceMonitor(Schedules, Windows, RunStore, Runs, Updates, Cleanup, Settings, System, Sink, Kv, config, Clock, NullLogger<MaintenanceMonitor>.Instance);
+            Monitor = new MaintenanceMonitor(Schedules, Windows, RunStore, Runs, Updates, Cleanup, Settings, Sink, Kv, config, Clock, NullLogger<MaintenanceMonitor>.Instance, resolver);
         }
 
         public ScheduleRecord Schedule(string cron, string job = "update", string mode = "auto", string? windowId = null, long? cursor = null) =>
@@ -398,13 +434,14 @@ public class MaintenanceMonitorTests
     {
         var w = new World();
         w.Has(w.Schedule("* * * * *"));
-        await w.Monitor.TickAsync(default);
+        await w.Monitor.TickAsync(CancellationToken.None);
 
         await w.Runs.Received(1).CreateAsync(
             Arg.Is<CreateRunRequest>(r => r.Project == "shop"),
             Arg.Is<Actor>(a => a.Name == "schedule:nightly"),
             Arg.Is<ScheduledRun>(s => s.Mode == "auto" && s.ScheduleId == "sched-1"),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(),
+            "local");
         await w.Schedules.Received().SetCursorAsync("sched-1", w.Now, Arg.Any<CancellationToken>());
     }
 
@@ -413,16 +450,16 @@ public class MaintenanceMonitorTests
     {
         var w = new World();
         // window Mon-Sun 03:00-04:00 UTC; the clock says 12:00 -> closed
-        w.Windows.GetAsync("win-1", default).ReturnsForAnyArgs(Task.FromResult<WindowRecord?>(new WindowRecord("win-1", "night", [0, 1, 2, 3, 4, 5, 6], "03:00", "04:00", "UTC", true, 0)));
+        w.Windows.GetAsync("win-1", CancellationToken.None).ReturnsForAnyArgs(Task.FromResult<WindowRecord?>(new WindowRecord("win-1", "night", [0, 1, 2, 3, 4, 5, 6], "03:00", "04:00", "UTC", true, 0)));
         w.Has(w.Schedule("* * * * *", windowId: "win-1"));
-        await w.Monitor.TickAsync(default);
-        await w.Runs.DidNotReceiveWithAnyArgs().CreateAsync(default!, default!, default, default);
+        await w.Monitor.TickAsync(CancellationToken.None);
+        await w.Runs.DidNotReceiveWithAnyArgs().CreateAsync(default!, default!, default, CancellationToken.None, "local");
 
         // inside the window the same schedule fires
         w.Clock.SetUtcNow(new DateTimeOffset(2026, 11, 15, 3, 30, 0, TimeSpan.Zero));
         w.Has(w.Schedule("* * * * *", windowId: "win-1"));
-        await w.Monitor.TickAsync(default);
-        await w.Runs.ReceivedWithAnyArgs(1).CreateAsync(default!, default!, default, default);
+        await w.Monitor.TickAsync(CancellationToken.None);
+        await w.Runs.ReceivedWithAnyArgs(1).CreateAsync(default!, default!, default, CancellationToken.None, "local");
     }
 
     [Fact]
@@ -430,8 +467,8 @@ public class MaintenanceMonitorTests
     {
         var w = new World();
         w.Has(w.Schedule("* * * * *"));
-        w.Runs.CreateAsync(default!, default!, default, default).ThrowsAsyncForAnyArgs(new AppException(409, ErrorCode.WindowClosed, "The maintenance window is closed"));
-        await w.Monitor.TickAsync(default);
+        w.Runs.CreateAsync(default!, default!, default, CancellationToken.None, "local").ThrowsAsyncForAnyArgs(new AppException(409, ErrorCode.WindowClosed, "The maintenance window is closed"));
+        await w.Monitor.TickAsync(CancellationToken.None);
         w.Sink.Events.Should().ContainSingle(e => e.Type == "run.skipped").Which.Data!["reason"].Should().Be("window_closed");
     }
 
@@ -440,10 +477,10 @@ public class MaintenanceMonitorTests
     {
         var w = new World();
         w.Has(w.Schedule("0 13 * * *", mode: "manual", cursor: 0));
-        w.Schedules.ListAsync(default).ReturnsForAnyArgs(Task.FromResult<IReadOnlyList<ScheduleRecord>>([w.Schedule("0 13 * * *", mode: "manual", cursor: w.Now)]));
-        await w.Monitor.TickAsync(default);
+        w.Schedules.ListAsync(CancellationToken.None).ReturnsForAnyArgs(Task.FromResult<IReadOnlyList<ScheduleRecord>>([w.Schedule("0 13 * * *", mode: "manual", cursor: w.Now)]));
+        await w.Monitor.TickAsync(CancellationToken.None);
         w.Clock.Advance(TimeSpan.FromMinutes(1));
-        await w.Monitor.TickAsync(default);
+        await w.Monitor.TickAsync(CancellationToken.None);
 
         var upcoming = w.Sink.Events.Where(e => e.Type == "maintenance.upcoming").ToList();
         upcoming.Should().HaveCount(2, "the monitor re-announces every tick; the sink owns the cool-down");
@@ -456,9 +493,9 @@ public class MaintenanceMonitorTests
     public async Task Available_updates_are_announced_once_per_day()
     {
         var w = new World();
-        w.Updates.StatusesAsync(false, default).ReturnsForAnyArgs(Task.FromResult<IReadOnlyList<ImageUpdateStatusDto>>(
+        w.Updates.StatusesAsync(false, CancellationToken.None).ReturnsForAnyArgs(Task.FromResult<IReadOnlyList<ImageUpdateStatusDto>>(
             [new ImageUpdateStatusDto("nginx:1.27", "update_available", null, "sha256:a", "sha256:b", null, "registry", false, [new ImageUserDto("c1", "web", null, null, "sha256:a")])]));
-        await w.Monitor.TickAsync(default);
+        await w.Monitor.TickAsync(CancellationToken.None);
         w.Sink.Types.Should().Contain("updates.available");
         var ev = w.Sink.Events.Single(e => e.Type == "updates.available");
         ev.Data!["count"].Should().Be(1);
@@ -466,8 +503,8 @@ public class MaintenanceMonitorTests
         await w.Kv.Received().SetAsync(MaintenanceMonitor.UpdateCheckKey, Arg.Any<string>(), Arg.Any<CancellationToken>());
 
         w.Sink.Events.Clear();
-        w.Kv.GetAsync(MaintenanceMonitor.UpdateCheckKey, default).ReturnsForAnyArgs(Task.FromResult<string?>(w.Now.ToString(global::System.Globalization.CultureInfo.InvariantCulture)));
-        await w.Monitor.TickAsync(default);
+        w.Kv.GetAsync(MaintenanceMonitor.UpdateCheckKey, CancellationToken.None).ReturnsForAnyArgs(Task.FromResult<string?>(w.Now.ToString(global::System.Globalization.CultureInfo.InvariantCulture)));
+        await w.Monitor.TickAsync(CancellationToken.None);
         w.Sink.Types.Should().NotContain("updates.available", "the daily marker is fresh");
     }
 
@@ -475,11 +512,11 @@ public class MaintenanceMonitorTests
     public async Task Disk_below_the_floor_raises_host_disk_low_and_a_healthy_disk_stays_quiet()
     {
         var quiet = new World(diskFloor: 10_000_000_000);
-        await quiet.Monitor.TickAsync(default);
+        await quiet.Monitor.TickAsync(CancellationToken.None);
         quiet.Sink.Types.Should().NotContain("host.disk_low");
 
         var low = new World(diskFloor: 80_000_000_000);
-        await low.Monitor.TickAsync(default);
+        await low.Monitor.TickAsync(CancellationToken.None);
         low.Sink.Events.Should().ContainSingle(e => e.Type == "host.disk_low").Which.Severity.Should().Be("critical");
     }
 
@@ -487,10 +524,10 @@ public class MaintenanceMonitorTests
     public async Task A_disabled_monitor_still_fires_schedules_but_announces_nothing()
     {
         var w = new World();
-        w.Settings.GetAsync(default).ReturnsForAnyArgs(Task.FromResult(Monitors.Defaults with { Enabled = false }));
+        w.Settings.GetAsync(CancellationToken.None).ReturnsForAnyArgs(Task.FromResult(Monitors.Defaults with { Enabled = false }));
         w.Has(w.Schedule("* * * * *"));
-        await w.Monitor.TickAsync(default);
-        await w.Runs.ReceivedWithAnyArgs(1).CreateAsync(default!, default!, default, default);
+        await w.Monitor.TickAsync(CancellationToken.None);
+        await w.Runs.ReceivedWithAnyArgs(1).CreateAsync(default!, default!, default, CancellationToken.None, "local");
         w.Sink.Events.Should().BeEmpty();
     }
 
@@ -498,14 +535,14 @@ public class MaintenanceMonitorTests
     public async Task A_cleanup_report_schedule_emits_cleanup_report_without_deleting_anything()
     {
         var w = new World();
-        w.Cleanup.PreviewAsync(default!, default!, default).ReturnsForAnyArgs(Task.FromResult(
+        w.Cleanup.PreviewAsync(default!, default!, CancellationToken.None).ReturnsForAnyArgs(Task.FromResult(
             new CleanupPreviewDto("p1", "2026-11-14T12:10:00.000Z", [], 24, [new CleanupCandidateDto("sha256:x", "dangling", "old:1", 5_242_880, null, 48, "dangling")], [], new ReportOnlyDto([], []), 5_242_880)));
         w.Has(w.Schedule("* * * * *", job: "cleanup_report"));
-        await w.Monitor.TickAsync(default);
+        await w.Monitor.TickAsync(CancellationToken.None);
         var ev = w.Sink.Events.Single(e => e.Type == "cleanup.report");
         ev.Data!["candidates"].Should().Be(1);
-        await w.Cleanup.DidNotReceiveWithAnyArgs().ExecuteAsync(default!, default!, default!, default);
-        await w.RunStore.Received().InsertAsync(Arg.Is<NewRun>(r => r.Kind == "cleanup_report"), Arg.Any<CancellationToken>());
+        await w.Cleanup.DidNotReceiveWithAnyArgs().ExecuteAsync(default!, default!, default!, CancellationToken.None);
+        await w.RunStore.Received().InsertAsync("local", Arg.Is<NewRun>(r => r.Kind == "cleanup_report"), Arg.Any<CancellationToken>());
     }
 }
 
@@ -545,15 +582,15 @@ public class ApprovalExpiryIntegrationTests
         var runs = w.Runs;
         var id = Guid.NewGuid().ToString();
         var now = w.Clock.GetUtcNow().ToUnixTimeMilliseconds();
-        await runs.InsertAsync(new NewRun(id, "update", "schedule", "shop", RunStatuses.AwaitingApproval, null, w.CurrentPlan, "schedule:nightly", [], now, ApprovalExpiresAt: now + 1_000), default);
+        await runs.InsertAsync("test-host", new NewRun(id, "update", "schedule", "shop", RunStatuses.AwaitingApproval, null, w.CurrentPlan, "schedule:nightly", [], now, ApprovalExpiresAt: now + 1_000), CancellationToken.None);
         var service = new RunService(runs, w.Planner, w.Executor, Substitute.For<IOperationManager>(), w.Windows, w.Rollback, w.Notes, w.Gateway, w.Config, w.Clock);
 
-        (await service.ExpireApprovalsAsync(default)).Should().Be(0);
+        (await service.ExpireApprovalsAsync("test-host", CancellationToken.None)).Should().Be(0);
         w.Clock.Advance(TimeSpan.FromSeconds(5));
-        (await service.ExpireApprovalsAsync(default)).Should().Be(1);
-        (await service.ExpireApprovalsAsync(default)).Should().Be(0, "already skipped");
+        (await service.ExpireApprovalsAsync("test-host", CancellationToken.None)).Should().Be(1);
+        (await service.ExpireApprovalsAsync("test-host", CancellationToken.None)).Should().Be(0, "already skipped");
 
         w.Notes.Events.Should().ContainSingle(e => e.Type == "run.skipped").Which.DedupeKey.Should().Be($"expired:{id}");
-        (await runs.GetAsync(id, default))!.Info.Status.Should().Be(RunStatuses.Skipped);
+        (await runs.GetAsync("test-host", id, CancellationToken.None))!.Info.Status.Should().Be(RunStatuses.Skipped);
     }
 }

@@ -1,3 +1,6 @@
+using System.Collections.Frozen;
+using System.IO;
+
 namespace Quaymaster.Application.Configuration;
 
 /// <summary>
@@ -20,7 +23,14 @@ public sealed record QmConfig
     public required SecretKey SecretKey { get; init; }
     public required AdminBootstrap? Admin { get; init; }
 
-    // --- Docker
+    // --- Docker (multi-host)
+    /// <summary>Map of host name -> endpoint (unix:///path, tcp://host:port, docker://host:port).</summary>
+    public required FrozenDictionary<string, string> Hosts { get; init; }
+    /// <summary>Safety overrides keyed by host name; absent values inherit the global safety settings.</summary>
+    public required FrozenDictionary<string, HostSafetyConfig> HostSafety { get; init; }
+    /// <summary>Default host name to use when not specified. First host in QM_HOSTS, or 'local' in single-host mode.</summary>
+    public required string DefaultHost { get; init; }
+    /// <summary>Legacy single-host socket (backward compatibility). Ignored when Hosts is non-empty.</summary>
     public required string DockerSocket { get; init; }
     public required string DockerBin { get; init; }
     public required string? DockerRootMount { get; init; }
@@ -67,6 +77,8 @@ public sealed record QmConfig
     /// <summary>Name of the session cookie: <c>__Host-qm_session</c> when served over HTTPS, else <c>qm_session</c>.</summary>
     public string CookieName => CookieSecure ? "__Host-qm_session" : "qm_session";
 }
+
+public sealed record HostSafetyConfig(bool ReadOnly, IReadOnlyList<string> ManagedScope, IReadOnlyList<string> VisibleScope, IReadOnlyList<string> ProtectedNames, string? SelfContainer);
 
 public sealed record SessionOptions(TimeSpan IdleTimeout, TimeSpan AbsoluteLifetime);
 

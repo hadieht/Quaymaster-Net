@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Quaymaster.Application.Abstractions;
@@ -31,7 +32,7 @@ public static partial class QmConfigLoader
         "QM_ADMIN_PASSWORD_HASH", "QM_ADMIN_PASSWORD_FILE", "QM_COOKIE_SECURE", "QM_PUBLIC_ORIGIN", "QM_TRUST_PROXY",
         "QM_READ_ONLY", "QM_MANAGED_SCOPE", "QM_VISIBLE_SCOPE", "QM_PROTECTED", "QM_SELF_CONTAINER", "QM_STACK_PATHS",
         "QM_STACK_AUTO_MOUNTS", "QM_HELPER_ENABLED", "QM_HELPER_IMAGE", "QM_HELPER_LABELS", "QM_DOCKER_SOCKET",
-        "QM_DOCKER_ROOT_MOUNT", "QM_REDACT_ALL_ENV", "QM_LOG_LEVEL", "QM_SESSION_IDLE_MINUTES",
+        "QM_HOSTS", "QM_DEFAULT_HOST", "QM_DOCKER_ROOT_MOUNT", "QM_REDACT_ALL_ENV", "QM_LOG_LEVEL", "QM_SESSION_IDLE_MINUTES",
         "QM_SESSION_ABSOLUTE_HOURS", "QM_SSE_MAX_PER_SESSION", "QM_SSE_MAX_TOTAL", "QM_LOG_FOLLOW_BYTES_PER_SEC",
         "QM_STATS_INTERVAL_SECONDS", "QM_STATS_RETENTION_HOURS", "QM_EVENT_RETENTION_DAYS", "QM_AUDIT_RETENTION_DAYS",
         "QM_DISK_FLOOR_BYTES", "QM_DF_MIN_INTERVAL_SECONDS", "QM_SCRYPT_LOG2_N", "QM_DOCKER_BIN", "QM_WEB_DIR",
@@ -53,7 +54,7 @@ public static partial class QmConfigLoader
         ArgumentNullException.ThrowIfNull(files);
         var problems = new List<string>();
         var known = new HashSet<string>(KnownNames, StringComparer.Ordinal);
-        foreach (var key in variables.Keys.Where(k => k.StartsWith("QM_", StringComparison.Ordinal) && !known.Contains(k)).Order(StringComparer.Ordinal))
+        foreach (var key in variables.Keys.Where(k => k.StartsWith("QM_", StringComparison.Ordinal) && !known.Contains(k) && !HostSafetyVariableRegex().IsMatch(k)).Order(StringComparer.Ordinal))
         {
             problems.Add($"{key}: unknown variable (typo?)");
         }
@@ -213,6 +214,93 @@ public static partial class QmConfigLoader
 
         var realms = ParseTokenRealms(realmItems, problems);
 
+        // --- Multi-host parsing --------------------------------------------------------------------
+        var hosts = new Dictionary<string, string>(StringComparer.Ordinal);
+        var defaultHost = env.Str("QM_DEFAULT_HOST");
+        var hostsItems = env.List("QM_HOSTS");
+
+        if (hostsItems.Length > 0)
+        {
+            foreach (var entry in hostsItems)
+            {
+                var parts = entry.Split('=', 2);
+                if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0]) || string.IsNullOrWhiteSpace(parts[1]))
+                {
+                    problems.Add($"QM_HOSTS: invalid entry \"{entry}\" (expected name=unix:///path or name=tcp://host:port)");
+                    continue;
+                }
+
+                var name = parts[0].Trim();
+                var endpoint = parts[1].Trim();
+
+                if (!name.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'))
+                {
+                    problems.Add($"QM_HOSTS: invalid host name \"{name}\" (only letters, digits, hyphen, underscore)");
+                    continue;
+                }
+
+                if (!endpoint.StartsWith("unix://", StringComparison.Ordinal) &&
+                    !endpoint.StartsWith("tcp://", StringComparison.Ordinal) &&
+                    !endpoint.StartsWith("docker://", StringComparison.Ordinal))
+                {
+                    problems.Add($"QM_HOSTS: endpoint \"{endpoint}\" must start with unix://, tcp://, or docker://");
+                    continue;
+                }
+
+                if (hosts.ContainsKey(name))
+                {
+                    problems.Add($"QM_HOSTS: duplicate host name \"{name}\"");
+                    continue;
+                }
+
+                hosts[name] = endpoint;
+            }
+
+            if (!string.IsNullOrWhiteSpace(defaultHost) && !hosts.ContainsKey(defaultHost))
+            {
+                problems.Add($"QM_DEFAULT_HOST: \"{defaultHost}\" not found in QM_HOSTS");
+            }
+
+            if (string.IsNullOrWhiteSpace(defaultHost) && hosts.Count > 0)
+            {
+                defaultHost = hosts.Keys.First();
+            }
+        }
+        else
+        {
+            // Backward compatibility: single host from QM_DOCKER_SOCKET
+            var endpoint = env.Str("QM_DOCKER_SOCKET") ?? "/var/run/docker.sock";
+            hosts["local"] = endpoint;
+            defaultHost ??= "local";
+        }
+
+        if (hosts.Count == 0)
+        {
+            problems.Add("No Docker hosts configured (set QM_HOSTS or QM_DOCKER_SOCKET)");
+        }
+
+        var hostSafety = new Dictionary<string, HostSafetyConfig>(StringComparer.Ordinal);
+        foreach (var (hostName, _) in hosts)
+        {
+            var prefix = $"QM_HOST_{hostName.ToUpperInvariant()}_";
+            hostSafety[hostName] = new HostSafetyConfig(
+                env.Bool(prefix + "READ_ONLY", readOnly),
+                env.List(prefix + "MANAGED_SCOPE") is { Length: > 0 } managedOverride ? managedOverride : managedScope,
+                env.List(prefix + "VISIBLE_SCOPE") is { Length: > 0 } visibleOverride ? visibleOverride : visibleScope,
+                env.List(prefix + "PROTECTED") is { Length: > 0 } protectedOverride ? protectedOverride : protectedNames,
+                env.Str(prefix + "SELF_CONTAINER") ?? env.Str("QM_SELF_CONTAINER"));
+        }
+
+        foreach (var key in variables.Keys.Where(k => HostSafetyVariableRegex().IsMatch(k)))
+        {
+            var match = HostSafetyVariableRegex().Match(key);
+            var configuredHost = match.Groups[1].Value;
+            if (!hosts.Keys.Any(host => string.Equals(host, configuredHost, StringComparison.OrdinalIgnoreCase)))
+            {
+                problems.Add($"{key}: host name is not configured in QM_HOSTS");
+            }
+        }
+
         if (problems.Count > 0 || secretKey is null)
         {
             throw new ConfigurationException(problems);
@@ -228,7 +316,10 @@ public static partial class QmConfigLoader
             DataDir = Path.GetFullPath(dataDir),
             SecretKey = secretKey,
             Admin = adminUser is null ? null : new AdminBootstrap(adminUser, adminHash, adminFile),
-            DockerSocket = env.Str("QM_DOCKER_SOCKET") ?? "/var/run/docker.sock",
+            Hosts = hosts.ToFrozenDictionary(StringComparer.Ordinal),
+            HostSafety = hostSafety.ToFrozenDictionary(StringComparer.Ordinal),
+            DefaultHost = defaultHost ?? "local",
+            DockerSocket = hosts.TryGetValue("local", out var localSocket) ? localSocket : hosts.Values.FirstOrDefault() ?? "/var/run/docker.sock",
             DockerBin = env.Str("QM_DOCKER_BIN") ?? "docker",
             DockerRootMount = env.Str("QM_DOCKER_ROOT_MOUNT"),
             StackPaths = stackPaths.Select(Path.GetFullPath).ToArray(),
@@ -343,6 +434,9 @@ public static partial class QmConfigLoader
         var max = ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
         return int.TryParse(value[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var prefix) && prefix <= max;
     }
+
+    [GeneratedRegex("^QM_HOST_([A-Z0-9_-]+)_(SELF_CONTAINER|PROTECTED|MANAGED_SCOPE|VISIBLE_SCOPE|READ_ONLY)$")]
+    private static partial Regex HostSafetyVariableRegex();
 
     [GeneratedRegex("^[0-9a-fA-F]+$")]
     private static partial Regex HexRegex();

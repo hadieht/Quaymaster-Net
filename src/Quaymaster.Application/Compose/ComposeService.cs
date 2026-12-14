@@ -70,7 +70,8 @@ public sealed partial class ComposeService(
     IIgnoreList ignore,
     Scrubber scrubber,
     QmConfig config,
-    TimeProvider time) : IComposeService, IRecreator
+    TimeProvider time,
+    string host) : IComposeService, IRecreator
 {
     public static readonly IReadOnlyList<string> Actions = ["up", "stop", "start", "restart", "down", "redeploy"];
 
@@ -82,6 +83,7 @@ public sealed partial class ComposeService(
     private (DateTimeOffset At, IReadOnlyList<ComposeProjectSummary> Value)? _cache;
     private readonly Dictionary<string, CachedConfig> _configCache = new(StringComparer.Ordinal);
     private string? _version;
+    private readonly string _host = host;
 
     private sealed record CachedConfig(DateTimeOffset At, JsonObject Config, IReadOnlyList<string> Warnings);
 
@@ -126,7 +128,7 @@ public sealed partial class ComposeService(
     public async Task<IReadOnlyList<ComposeProjectSummary>> DiscoverAsync(bool fresh, CancellationToken ct)
     {
         var all = await DiscoverAllAsync(fresh, ct);
-        await ignore.RefreshAsync(ct);
+        await ignore.RefreshAsync(_host, ct);
         return all.Where(p => !ignore.IsProjectIgnored(p.Name, p.WorkingDir)).ToList();
     }
 
@@ -155,7 +157,7 @@ public sealed partial class ComposeService(
     private async Task<ComposeProjectSummary> SummaryAsync(string name, bool includeIgnored, CancellationToken ct)
     {
         var all = await DiscoverAllAsync(false, ct);
-        await ignore.RefreshAsync(ct);
+        await ignore.RefreshAsync(_host, ct);
         var monitored = all.FirstOrDefault(p => p.Name == name && !ignore.IsProjectIgnored(p.Name, p.WorkingDir));
         if (monitored is not null)
         {
@@ -662,7 +664,8 @@ public sealed partial class ComposeService(
                         Invalidate();
                     }
                 },
-                version),
+                version,
+                Host: _host),
             ct);
     }
 
@@ -733,7 +736,8 @@ public sealed partial class ComposeService(
                     {
                         Invalidate();
                     }
-                }),
+                },
+                Host: _host),
             ct);
     }
 

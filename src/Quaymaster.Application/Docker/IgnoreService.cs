@@ -17,9 +17,9 @@ public interface IIgnoreService
 {
     IgnoredListDto List();
 
-    Task<IgnoredEntryDto> IgnoreAsync(IgnoreRequest request, Actor actor, CancellationToken ct);
+    Task<IgnoredEntryDto> IgnoreAsync(string host, IgnoreRequest request, Actor actor, CancellationToken ct);
 
-    Task<IgnoredEntryDto> RestoreAsync(long id, Actor actor, CancellationToken ct);
+    Task<IgnoredEntryDto> RestoreAsync(string host, long id, Actor actor, CancellationToken ct);
 }
 
 /// <summary>
@@ -36,9 +36,9 @@ public sealed class IgnoreService(
 {
     public IgnoredListDto List() => new(list.All);
 
-    private async Task ChangedAsync(CancellationToken ct)
+    private async Task ChangedAsync(string host, CancellationToken ct)
     {
-        await list.RefreshAsync(ct, force: true);
+        await list.RefreshAsync(host, ct, force: true);
         compose.Invalidate();
         containers.Invalidate();
         try
@@ -51,7 +51,7 @@ public sealed class IgnoreService(
         }
     }
 
-    public async Task<IgnoredEntryDto> IgnoreAsync(IgnoreRequest request, Actor actor, CancellationToken ct)
+    public async Task<IgnoredEntryDto> IgnoreAsync(string host, IgnoreRequest request, Actor actor, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(actor);
@@ -60,7 +60,7 @@ public sealed class IgnoreService(
         var target = $"{kind}:{name}";
         try
         {
-            var entry = await DoIgnoreAsync(kind, name, request.Confirm!, actor, ct);
+            var entry = await DoIgnoreAsync(host, kind, name, request.Confirm!, actor, ct);
             await audit.RecordAsync(new AuditRecord(actor.Name, "monitoring.stop", AuditOutcome.Success, actor.Ip, target,
                 new { kind, name, workingDir = entry.WorkingDir, dockerResourcesTouched = false }), ct);
             return entry;
@@ -73,7 +73,7 @@ public sealed class IgnoreService(
         }
     }
 
-    private async Task<IgnoredEntryDto> DoIgnoreAsync(string kind, string name, string confirm, Actor actor, CancellationToken ct)
+    private async Task<IgnoredEntryDto> DoIgnoreAsync(string host, string kind, string name, string confirm, Actor actor, CancellationToken ct)
     {
         if (confirm != name)
         {
@@ -93,8 +93,8 @@ public sealed class IgnoreService(
                 throw new AppException(409, ErrorCode.SelfProtected, $"Refused: {prot}. Quaymaster does not hide its own project.");
             }
 
-            var entry = await store.AddAsync("project", p.Name, p.WorkingDir ?? string.Empty, actor.Name, ct);
-            await ChangedAsync(ct);
+            var entry = await store.AddAsync(host, "project", p.Name, p.WorkingDir ?? string.Empty, actor.Name, ct);
+            await ChangedAsync(host, ct);
             return entry;
         }
 
@@ -110,24 +110,24 @@ public sealed class IgnoreService(
             throw new AppException(409, ErrorCode.SelfProtected, $"Refused: {reason}");
         }
 
-        var added = await store.AddAsync("container", name, string.Empty, actor.Name, ct);
-        await ChangedAsync(ct);
+        var added = await store.AddAsync(host, "container", name, string.Empty, actor.Name, ct);
+        await ChangedAsync(host, ct);
         return added;
     }
 
-    public async Task<IgnoredEntryDto> RestoreAsync(long id, Actor actor, CancellationToken ct)
+    public async Task<IgnoredEntryDto> RestoreAsync(string host, long id, Actor actor, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
         var target = $"ignored:{id}";
-        var entry = await store.GetAsync(id, ct);
+        var entry = await store.GetAsync(host, id, ct);
         if (entry is null)
         {
             await audit.RecordAsync(new AuditRecord(actor.Name, "monitoring.restore", AuditOutcome.Failure, actor.Ip, target, new { error = "not found" }), ct);
             throw AppException.NotFound("Ignored entry");
         }
 
-        await store.RemoveAsync(id, ct);
-        await ChangedAsync(ct);
+        await store.RemoveAsync(host, id, ct);
+        await ChangedAsync(host, ct);
         await audit.RecordAsync(new AuditRecord(actor.Name, "monitoring.restore", AuditOutcome.Success, actor.Ip, $"{entry.Kind}:{entry.Name}",
             new { kind = entry.Kind, name = entry.Name, workingDir = entry.WorkingDir }), ct);
         return entry;

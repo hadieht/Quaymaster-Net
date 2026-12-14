@@ -55,7 +55,7 @@ public sealed class LiveDockerTests : IDisposable
 
     private async Task<ApiClient> AdminAsync(bool readOnly)
     {
-        _factory = new QmFactory(new Dictionary<string, string>
+        _factory = QmFactory.CreateLive(new Dictionary<string, string>
         {
             ["QM_MANAGED_SCOPE"] = "*",
             ["QM_READ_ONLY"] = readOnly ? "true" : "false",

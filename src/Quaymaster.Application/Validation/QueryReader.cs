@@ -1,4 +1,5 @@
 using System.Globalization;
+using Quaymaster.Application.Abstractions;
 using Quaymaster.Application.Errors;
 
 namespace Quaymaster.Application.Validation;
@@ -11,6 +12,40 @@ namespace Quaymaster.Application.Validation;
 public sealed class QueryReader(Func<string, string?> get)
 {
     private readonly List<ValidationIssue> _issues = [];
+
+    /// <summary>
+    /// Reads and validates the <c>host</c> query parameter against configured hosts.
+    /// Returns the validated host name, or <paramref name="defaultHost"/> if not provided.
+    /// Throws <see cref="AppException"/> with 400 status if the provided host is not configured.
+    /// </summary>
+    public string Host(IHostServiceResolver resolver, string defaultHost)
+    {
+        var raw = get("host");
+        if (raw is null)
+        {
+            return defaultHost;
+        }
+
+        var hosts = resolver.GetHosts();
+        var configuredHost = hosts.Keys.FirstOrDefault(name => string.Equals(name, raw, StringComparison.OrdinalIgnoreCase));
+        if (configuredHost is null)
+        {
+            throw AppException.BadRequest($"Unknown host: {raw}");
+        }
+
+        return configuredHost;
+    }
+
+    public string DefaultOnlyHost(IHostServiceResolver resolver, string defaultHost)
+    {
+        var host = Host(resolver, defaultHost);
+        if (!string.Equals(host, defaultHost, StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.BadRequest($"Host '{host}' is not supported by this endpoint; only the configured default host is available");
+        }
+
+        return host;
+    }
 
     public int? NumberInRange(string name, int min, int max, int? defaultValue = null) => Number(name, min, max, defaultValue, integer: true) is { } v ? (int)v : null;
 

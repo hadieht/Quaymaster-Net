@@ -13,7 +13,7 @@ public interface IRunRecoveryService
     /// At startup (spec 7.4, RT-14): runs that were <c>running</c> become <c>interrupted</c> and are never resumed; services left
     /// down raise a critical alert and the run carries the exact recovery commands. Returns how many runs were interrupted.
     /// </summary>
-    Task<int> RecoverAsync(CancellationToken ct);
+    Task<int> RecoverAsync(string host, CancellationToken ct);
 }
 
 public sealed class RunRecoveryService(IRunStore runs, IRunEnvironment env, INotificationSink notify, IMutationGateway gateway, TimeProvider time) : IRunRecoveryService
@@ -22,27 +22,27 @@ public sealed class RunRecoveryService(IRunStore runs, IRunEnvironment env, INot
 
     private long Now() => time.GetUtcNow().ToUnixTimeMilliseconds();
 
-    public async Task<int> RecoverAsync(CancellationToken ct)
+    public async Task<int> RecoverAsync(string host, CancellationToken ct)
     {
-        var interrupted = await runs.InterruptRunningAsync(Now(), ct);
+        var interrupted = await runs.InterruptRunningAsync(host, Now(), ct);
 
         // approved but never started (the process died in between): never run later on a stale approval
-        _ = await runs.InterruptApprovedAsync(Now(), ct);
+        _ = await runs.InterruptApprovedAsync(host, Now(), ct);
         foreach (var run in interrupted)
         {
-            await runs.FailOpenStepsAsync(run.Id, Now(), ct);
+            await runs.FailOpenStepsAsync(host, run.Id, Now(), ct);
             var guidance = new List<string>();
             var leftDown = false;
-            var detail = await runs.GetAsync(run.Id, ct);
+            var detail = await runs.GetAsync(host, run.Id, ct);
             var all = await LiveAsync(ct);
             var target = await TargetAsync(run.Target, ct);
-            foreach (var it in await runs.OpenIntentsAsync(run.Id, ct))
+            foreach (var it in await runs.OpenIntentsAsync(host, run.Id, ct))
             {
                 var r = Assess(run.Target, it, all, detail?.Plan, target);
                 guidance.AddRange(r.Guidance);
                 leftDown |= r.Down || r.Unhealthy;
                 Alert(run, it, r);
-                await runs.CompleteIntentAsync(it.Id, Now(), ct);
+                await runs.CompleteIntentAsync(host, it.Id, Now(), ct);
             }
 
             if (guidance.Count == 0)
@@ -50,7 +50,7 @@ public sealed class RunRecoveryService(IRunStore runs, IRunEnvironment env, INot
                 guidance.Add("The run was interrupted before any container was changed.");
             }
 
-            await runs.FinishAsync(run.Id, RunStatuses.Interrupted, null, guidance, "Quaymaster stopped while this run was in progress", Now(), ct);
+            await runs.FinishAsync(host, run.Id, RunStatuses.Interrupted, null, guidance, "Quaymaster stopped while this run was in progress", Now(), ct);
             notify.Notify(new NotificationEvent(
                 "run.interrupted",
                 leftDown ? "critical" : "warning",
@@ -68,12 +68,12 @@ public sealed class RunRecoveryService(IRunStore runs, IRunEnvironment env, INot
         }
 
         // intents left open by a restore (the run itself was already final): report them the same way (F-13)
-        foreach (var it in await runs.OpenIntentsAsync(null, ct))
+        foreach (var it in await runs.OpenIntentsAsync(host, null, ct))
         {
-            var run = await runs.GetAsync(it.OperationId, ct);
+            var run = await runs.GetAsync(host, it.OperationId, ct);
             if (run is null)
             {
-                await runs.CompleteIntentAsync(it.Id, Now(), ct);
+                await runs.CompleteIntentAsync(host, it.Id, Now(), ct);
                 continue;
             }
 
@@ -90,7 +90,7 @@ public sealed class RunRecoveryService(IRunStore runs, IRunEnvironment env, INot
                 new { run = run.Info.Id, service = it.Service, guidance = r.Guidance },
                 null,
                 CancellationToken.None);
-            await runs.CompleteIntentAsync(it.Id, Now(), ct);
+            await runs.CompleteIntentAsync(host, it.Id, Now(), ct);
         }
 
         return interrupted.Count;
