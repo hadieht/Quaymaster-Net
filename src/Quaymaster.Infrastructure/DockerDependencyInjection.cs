@@ -152,18 +152,12 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton(config.Sse);
             hostServicesCollection.AddSingleton(TimeProvider.System);
             // Configure logging for per-host services
-            hostServicesCollection.AddSingleton<ILoggerFactory>(sp =>
+            hostServicesCollection.AddLogging(logging =>
             {
-                var factory = LoggerFactory.Create(logging =>
-                {
-                    logging.ClearProviders();
-                    logging.AddConsole();
-                    logging.SetMinimumLevel(LogLevel.Information);
-                });
-                return factory;
+                logging.ClearProviders();
+                logging.AddConsole();
+                logging.SetMinimumLevel(LogLevel.Information);
             });
-            // Register generic ILogger<T> support
-            hostServicesCollection.AddTransient(typeof(ILogger<>), typeof(Logger<>));
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Scrubber>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IComposeCli>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<ISelfProbe>());
@@ -174,6 +168,12 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IKvStore>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IIgnoreStore>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IAuditReader>());
+            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IAuditRepository>());
+            hostServicesCollection.AddSingleton<IAuditLog>(sp => new Quaymaster.Application.Audit.AuditLog(
+                sp.GetRequiredService<IAuditRepository>(),
+                sp.GetRequiredService<TimeProvider>(),
+                hostConfig.AuditRetentionDays,
+                sp.GetRequiredService<Quaymaster.Domain.Redaction.Scrubber>()));
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunEnvironment>());
 
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IOperationManager>());
@@ -273,6 +273,8 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton<Broadcaster<StatsSampleEvent>>();
 
             // Per-host background tasks (registered but NOT as IQMBackgroundTask in host container)
+            // Register the host name string so EventWatcher and StatsSampler can resolve their 'string host' constructor parameter
+            hostServicesCollection.AddSingleton(name);
             hostServicesCollection.AddSingleton<EventWatcher>();
             hostServicesCollection.AddSingleton<StatsSampler>();
             hostServicesCollection.AddSingleton<IStatsSampler>(sp => sp.GetRequiredService<StatsSampler>());

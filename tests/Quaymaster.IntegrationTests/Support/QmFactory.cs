@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
+using Quaymaster.IntegrationTests.Support;
 
 namespace Quaymaster.IntegrationTests.Support;
 
@@ -17,13 +18,14 @@ public sealed class QmFactory : WebApplicationFactory<Program>
 
     private readonly Dictionary<string, string> _settings;
     private readonly Action<IServiceCollection>? _configureServices;
+    private readonly bool _installFakeDocker;
 
     public QmFactory()
         : this(null)
     {
     }
 
-    internal QmFactory(Dictionary<string, string>? overrides, Action<IServiceCollection>? configureServices = null)
+    internal QmFactory(Dictionary<string, string>? overrides, Action<IServiceCollection>? configureServices = null, bool installFakeDocker = true)
     {
         DataDir = Path.Combine(Path.GetTempPath(), "qm-it-" + Guid.NewGuid().ToString("N"));
         _configureServices = configureServices;
@@ -40,6 +42,7 @@ public sealed class QmFactory : WebApplicationFactory<Program>
         {
             _settings[key] = value;
         }
+        _installFakeDocker = installFakeDocker;
     }
 
     public string DataDir { get; }
@@ -59,6 +62,13 @@ public sealed class QmFactory : WebApplicationFactory<Program>
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<TimeProvider>(Time);
+            if (_installFakeDocker)
+            {
+                var docker = new FakeDocker();
+                var registry = new FakeRegistry();
+                docker.Install(services);
+                registry.Install(services);
+            }
             _configureServices?.Invoke(services);
         });
     }
@@ -74,6 +84,10 @@ public sealed class QmFactory : WebApplicationFactory<Program>
         (await client.SetupAsync(username, AdminPassword)).Status.Should().Be(200);
         return client;
     }
+
+    /// <summary>Creates a factory that uses the real Docker engine (for live tests only).</summary>
+    public static QmFactory CreateLive(Dictionary<string, string>? overrides = null, Action<IServiceCollection>? configureServices = null)
+        => new(overrides, configureServices, installFakeDocker: false);
 
     protected override void Dispose(bool disposing)
     {
