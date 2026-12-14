@@ -9,6 +9,7 @@ using Quaymaster.Application.Storage;
 using Quaymaster.Application.Streaming;
 using Quaymaster.Application.Background;
 using Quaymaster.Application.Monitoring;
+using Quaymaster.Application.Maintenance;
 using Quaymaster.Domain.Safety;
 
 namespace Quaymaster.Application.Abstractions;
@@ -64,6 +65,13 @@ public sealed class HostServices
 
     /// <summary>Background tasks to run for this host (EventWatcher, StatsSampler).</summary>
     public required IReadOnlyList<IQMBackgroundTask> BackgroundTasks { get; init; }
+
+    // Maintenance services (T4b)
+    public required IRunService RunService { get; init; }
+    public required IRunExecutor RunExecutor { get; init; }
+    public required IRunRecoveryService RunRecovery { get; init; }
+    public required IStandaloneService StandaloneService { get; init; }
+    public required IMaintenanceStreamFeed MaintenanceFeed { get; init; }
 }
 
 /// <summary>

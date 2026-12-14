@@ -22,7 +22,6 @@ namespace Quaymaster.Infrastructure.Hosting;
 /// </summary>
 internal sealed partial class DockerStartupService(
     IOperationManager operations,
-    IRunRecoveryService runRecovery,
     IHostServiceResolver resolver,
     SseHub hub,
     QmConfig config,
@@ -40,10 +39,14 @@ internal sealed partial class DockerStartupService(
             Log.Interrupted(log, interrupted);
         }
 
-        var runsInterrupted = await runRecovery.RecoverAsync(cancellationToken);
-        if (runsInterrupted > 0)
+        foreach (var hostName in config.Hosts.Keys)
         {
-            Log.RunsInterrupted(log, runsInterrupted);
+            var runRecovery = resolver.GetServices(hostName).RunRecovery;
+            var runsInterrupted = await runRecovery.RecoverAsync(hostName, cancellationToken);
+            if (runsInterrupted > 0)
+            {
+                Log.RunsInterrupted(log, runsInterrupted);
+            }
         }
 
         // Ignore lists are now per-host and loaded on demand via RefreshAsync in IgnoreList.
@@ -100,35 +103,5 @@ internal sealed partial class DockerStartupService(
 
         [LoggerMessage(EventId = 151, Level = LogLevel.Warning, Message = "Docker is not available yet ({Reason}); requests answer docker_unavailable until it is")]
         public static partial void DockerNotReady(ILogger logger, string reason);
-    }
-}
-
-/// <summary>Retention for the event history (QM_EVENT_RETENTION_DAYS) and stats roll-ups (QM_STATS_RETENTION_HOURS).</summary>
-internal sealed class RetentionTask(
-    IHostServiceResolver resolver,
-    QmConfig config,
-    TimeProvider time) : IQMBackgroundTask
-{
-    public string Name => "retention";
-
-    public async Task RunAsync(CancellationToken stoppingToken)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5), time);
-        do
-        {
-            await RunOnceAsync(stoppingToken);
-        }
-        while (await timer.WaitForNextTickAsync(stoppingToken));
-    }
-
-    internal async Task RunOnceAsync(CancellationToken ct)
-    {
-        var now = time.GetUtcNow();
-        foreach (var host in config.Hosts.Keys)
-        {
-            var services = resolver.GetServices(host);
-            _ = await services.EventQueries.PruneAsync(host, now.AddDays(-config.EventRetentionDays).ToUnixTimeMilliseconds(), ct);
-            _ = await services.StatsSampler.PruneAsync(now.AddHours(-config.Stats.RetentionHours).ToUnixTimeMilliseconds() / 60_000, ct);
-        }
     }
 }

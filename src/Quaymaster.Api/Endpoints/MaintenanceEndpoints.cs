@@ -82,7 +82,7 @@ public static class MaintenanceEndpoints
             await schedules.DeleteAsync(id, http.ActorOf(), http.RequestAborted));
 
         // ---- dry run ----------------------------------------------------------------------------------------------------------
-        // Preflight, validate, check, impact. Stores the plan as a `dry_run` run; changes and pulls nothing.
+        // Preflight, validate, check, impact. Stores the plan as a <c>dry_run</c> run; changes and pulls nothing.
         admin.MapPost("/maintenance/plan", async (HttpContext http, IValidator<PlanBody> validator, IPlanService planner) =>
         {
             var b = await StrictJsonBody.ReadAsync(http, validator);
@@ -93,19 +93,26 @@ public static class MaintenanceEndpoints
         });
 
         // ---- runs (T4b) -------------------------------------------------------------------------------------------------------
-        api.MapGet("/maintenance/runs", async (HttpContext http, IRunService runs) =>
+        api.MapGet("/maintenance/runs", async (HttpContext http, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var limit = q.NumberInRange("limit", 1, 200, 50) ?? 50;
             var status = q.Text("status", 40);
             var target = q.Text("target", 200);
+            var host = q.Host(resolver, config.DefaultHost);
             q.ThrowIfInvalid();
-            return await runs.ListAsync(limit, status, target, http.RequestAborted);
+            return await runs.ListAsync(host, limit, status, target, http.RequestAborted);
         });
 
-        api.MapGet("/maintenance/runs/{id}", async (HttpContext http, string id, IRunService runs) => await runs.GetAsync(id, http.RequestAborted));
+        api.MapGet("/maintenance/runs/{id}", async (HttpContext http, string id, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
+        {
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var host = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
+            return await runs.GetAsync(host, id, http.RequestAborted);
+        });
 
-        // Creates an update run from a fresh plan. It waits for approval unless `startNow` (+ `confirm` = project) or the unattended truth table holds.
+        // Creates an update run from a fresh plan. It waits for approval unless <c>startNow</c> (+ <c>confirm</c> = project) or the unattended truth table holds.
         admin.MapPost("/maintenance/runs", async (HttpContext http, IValidator<RunBody> validator, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
@@ -127,13 +134,18 @@ public static class MaintenanceEndpoints
             var host = q.Host(resolver, config.DefaultHost);
             q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
-            return Results.Json(await runs.ApproveAsync(id, b.PlanHash!, http.ActorOf(), CancellationToken.None, host), statusCode: StatusCodes.Status202Accepted);
+            return Results.Json(await runs.ApproveAsync(host, id, b.PlanHash!, http.ActorOf(), CancellationToken.None), statusCode: StatusCodes.Status202Accepted);
         });
 
-        admin.MapPost("/maintenance/runs/{id}/reject", async (HttpContext http, string id, IRunService runs) =>
-            await runs.RejectAsync(id, http.ActorOf(), CancellationToken.None));
+        admin.MapPost("/maintenance/runs/{id}/reject", async (HttpContext http, string id, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
+        {
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var host = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
+            return await runs.RejectAsync(host, id, http.ActorOf(), CancellationToken.None);
+        });
 
-        // Config-clone update of a standalone (non-Compose) container; manual only. 202 with the run (+ `runId`); output streams on /stream/operations/:runId.
+        // Config-clone update of a standalone (non-Compose) container; manual only. 202 with the run (+ <c>runId</c>); output streams on /stream/operations/:runId.
         admin.MapPost("/maintenance/standalone", async (HttpContext http, IValidator<StandaloneBody> validator, IStandaloneService standalone, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
@@ -141,7 +153,7 @@ public static class MaintenanceEndpoints
             q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
             var runId = await standalone.StartAsync(new StandaloneRequest(b.Container!, b.Confirm), http.ActorOf(), CancellationToken.None, host);
-            var run = System.Text.Json.JsonSerializer.SerializeToNode(await runs.GetAsync(runId, http.RequestAborted), WebJson)!.AsObject();
+            var run = System.Text.Json.JsonSerializer.SerializeToNode(await runs.GetAsync(host, runId, http.RequestAborted), WebJson)!.AsObject();
             run["runId"] = runId;
             return Results.Json(run, statusCode: StatusCodes.Status202Accepted);
         });
@@ -153,7 +165,7 @@ public static class MaintenanceEndpoints
             var host = q.Host(resolver, config.DefaultHost);
             q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
-            return Results.Json(await runs.RestoreAsync(id, b, http.ActorOf(), CancellationToken.None, host), statusCode: StatusCodes.Status202Accepted);
+            return Results.Json(await runs.RestoreAsync(host, id, b, http.ActorOf(), CancellationToken.None), statusCode: StatusCodes.Status202Accepted);
         });
     }
 }

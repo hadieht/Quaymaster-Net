@@ -57,6 +57,7 @@ public sealed class PlannerService(
     TimeProvider time) : IPlanService
 {
     private const long MiB = 1024 * 1024;
+    private readonly string _defaultHost = config.DefaultHost;
 
     private sealed record Facts(string Name, JsonObject Cfg, IReadOnlyList<ContainerInfo> Containers, ResolvedContainer? Inspect);
 
@@ -74,7 +75,7 @@ public sealed class PlannerService(
 
         options["applyDrift"] = request.ApplyDrift;
         options["allowUnhealthy"] = request.AllowUnhealthy;
-        await runs.InsertAsync(
+        await runs.InsertAsync(_defaultHost,
             new NewRun(id, "dry_run", "manual", request.Project, RunStatuses.Planned, plan.Blocked?.Message, plan, actor.Name, options, time.GetUtcNow().ToUnixTimeMilliseconds()),
             ct);
         await gateway.RecordAsync(
@@ -83,7 +84,7 @@ public sealed class PlannerService(
             new { run = id, planHash = plan.PlanHash, blocked = plan.Blocked?.Code },
             null,
             ct);
-        return RunDetailDto.From(await runs.GetAsync(id, ct) ?? throw new InvalidOperationException("stored run vanished"));
+        return RunDetailDto.From(await runs.GetAsync(_defaultHost, id, ct) ?? throw new InvalidOperationException("stored run vanished"));
     }
 
     public async Task<Plan> PlanProjectAsync(PlanRequest request, CancellationToken ct)

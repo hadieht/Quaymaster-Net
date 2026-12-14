@@ -356,6 +356,8 @@ public class RunServiceTests
 
         public Actor Admin { get; } = new("admin", null);
 
+        public string Host => World.Config.DefaultHost;
+
         public Fixture(bool locked = false)
         {
             Ops.IsLocked(World.Config.DefaultHost, "maintenance").Returns(locked);
@@ -374,7 +376,7 @@ public class RunServiceTests
     public async Task Create_waits_for_approval_with_the_configured_expiry_and_announces_it()
     {
         var f = new Fixture();
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
 
         run.Status.Should().Be("awaiting_approval");
         run.Kind.Should().Be("update");
@@ -388,12 +390,12 @@ public class RunServiceTests
     public async Task Approve_with_a_different_hash_is_approval_stale_and_starts_nothing()
     {
         var f = new Fixture();
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
 
-        var act = () => f.Service.ApproveAsync(run.Id, new string('0', 64), f.Admin, default);
+        var act = () => f.Service.ApproveAsync(f.Host, run.Id, new string('0', 64), f.Admin, CancellationToken.None);
         var e = (await act.Should().ThrowAsync<AppException>()).Which;
         (e.Status, e.Code).Should().Be((409, ErrorCode.ApprovalStale));
-        (await f.Service.GetAsync(run.Id, default)).Status.Should().Be("awaiting_approval");
+        (await f.Service.GetAsync(f.Host, run.Id, CancellationToken.None)).Status.Should().Be("awaiting_approval");
         f.Started.Should().BeEmpty();
     }
 
@@ -401,9 +403,9 @@ public class RunServiceTests
     public async Task Approve_with_the_reviewed_hash_records_who_and_what_and_starts_the_operation_with_the_run_id()
     {
         var f = new Fixture();
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
 
-        var approved = await f.Service.ApproveAsync(run.Id, run.PlanHash!, f.Admin, default);
+        var approved = await f.Service.ApproveAsync(f.Host, run.Id, run.PlanHash!, f.Admin, CancellationToken.None);
 
         approved.Status.Should().Be("approved");
         approved.ApprovedBy.Should().Be("admin");
@@ -420,8 +422,8 @@ public class RunServiceTests
     {
         var f = new Fixture();
         f.Executor.ExecuteAsync(default!, default!, default).ReturnsForAnyArgs("rolled_back", "partial");
-        var a = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
-        await f.Service.ApproveAsync(a.Id, a.PlanHash!, f.Admin, default);
+        var a = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
+        await f.Service.ApproveAsync(f.Host, a.Id, a.PlanHash!, f.Admin, CancellationToken.None);
         var failing = () => f.Started[0].Run(new FakeOperationContext());
         await failing.Should().ThrowAsync<InvalidOperationException>().WithMessage("run rolled_back");
         await f.Started[0].Run(new FakeOperationContext());
@@ -431,12 +433,12 @@ public class RunServiceTests
     public async Task An_expired_approval_cannot_be_used_and_the_run_is_skipped()
     {
         var f = new Fixture();
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
         f.World.Clock.Advance(TimeSpan.FromHours(72));
 
-        var act = () => f.Service.ApproveAsync(run.Id, run.PlanHash!, f.Admin, default);
+        var act = () => f.Service.ApproveAsync(f.Host, run.Id, run.PlanHash!, f.Admin, CancellationToken.None);
         (await act.Should().ThrowAsync<AppException>()).Which.Message.Should().Contain("expired");
-        var after = await f.Service.GetAsync(run.Id, default);
+        var after = await f.Service.GetAsync(f.Host, run.Id, CancellationToken.None);
         after.Status.Should().Be("skipped");
         after.Reason.Should().Be("approval expired");
         f.Started.Should().BeEmpty();
@@ -446,35 +448,35 @@ public class RunServiceTests
     public async Task Expiry_boundary_one_millisecond_before_the_deadline_still_approves()
     {
         var f = new Fixture();
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
         f.World.Clock.Advance(TimeSpan.FromHours(72) - TimeSpan.FromMilliseconds(1));
-        (await f.Service.ApproveAsync(run.Id, run.PlanHash!, f.Admin, default)).Status.Should().Be("approved");
+        (await f.Service.ApproveAsync(f.Host, run.Id, run.PlanHash!, f.Admin, CancellationToken.None)).Status.Should().Be("approved");
     }
 
     [Fact]
     public async Task Expire_approvals_skips_only_overdue_awaiting_runs()
     {
         var f = new Fixture();
-        var old = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var old = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
         f.World.Clock.Advance(TimeSpan.FromHours(50));
-        var young = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var young = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
         f.World.Clock.Advance(TimeSpan.FromHours(30));
 
-        (await f.Service.ExpireApprovalsAsync(default)).Should().Be(1);
-        (await f.Service.GetAsync(old.Id, default)).Status.Should().Be("skipped");
-        (await f.Service.GetAsync(young.Id, default)).Status.Should().Be("awaiting_approval");
+        (await f.Service.ExpireApprovalsAsync(f.Host, CancellationToken.None)).Should().Be(1);
+        (await f.Service.GetAsync(f.Host, old.Id, CancellationToken.None)).Status.Should().Be("skipped");
+        (await f.Service.GetAsync(f.Host, young.Id, CancellationToken.None)).Status.Should().Be("awaiting_approval");
     }
 
     [Fact]
     public async Task Start_now_needs_the_project_name_as_confirmation_and_creates_no_run_otherwise()
     {
         var f = new Fixture();
-        var act = () => f.Service.CreateAsync(new CreateRunRequest("shop", StartNow: true, Confirm: "nope"), f.Admin, null, default);
+        var act = () => f.Service.CreateAsync(new CreateRunRequest("shop", StartNow: true, Confirm: "nope"), f.Admin, null, CancellationToken.None, f.Host);
         var e = (await act.Should().ThrowAsync<AppException>()).Which;
         (e.Status, e.Code).Should().Be((409, ErrorCode.ConfirmationRequired));
-        (await f.Service.ListAsync(10, null, null, default)).Runs.Should().BeEmpty();
+        (await f.Service.ListAsync(f.Host, 10, null, null, CancellationToken.None)).Runs.Should().BeEmpty();
 
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop", StartNow: true, Confirm: "shop"), f.Admin, null, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop", StartNow: true, Confirm: "shop"), f.Admin, null, CancellationToken.None, f.Host);
         run.Status.Should().Be("approved");
         run.ApprovedBy.Should().Be("admin");
         f.Started.Should().ContainSingle();
@@ -485,15 +487,15 @@ public class RunServiceTests
     {
         var f = new Fixture(locked: true);
 
-        var act = () => f.Service.CreateAsync(new CreateRunRequest("shop", StartNow: true, Confirm: "shop"), f.Admin, null, default);
+        var act = () => f.Service.CreateAsync(new CreateRunRequest("shop", StartNow: true, Confirm: "shop"), f.Admin, null, CancellationToken.None, f.Host);
         (await act.Should().ThrowAsync<AppException>()).Which.Message.Should().Contain("one run at a time");
-        (await f.Service.ListAsync(10, null, null, default)).Runs.Should().BeEmpty("M-02: a refused start-now must not leave an approvable orphan");
+        (await f.Service.ListAsync(f.Host, 10, null, null, CancellationToken.None)).Runs.Should().BeEmpty("M-02: a refused start-now must not leave an approvable orphan");
 
         // a normal create still works (it just waits), but approving it while another run holds the lock is declined
-        var waiting = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
-        var approve = () => f.Service.ApproveAsync(waiting.Id, waiting.PlanHash!, f.Admin, default);
+        var waiting = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
+        var approve = () => f.Service.ApproveAsync(f.Host, waiting.Id, waiting.PlanHash!, f.Admin, CancellationToken.None);
         await approve.Should().ThrowAsync<AppException>();
-        (await f.Service.GetAsync(waiting.Id, default)).Status.Should().Be("awaiting_approval", "still approvable once the other run is done");
+        (await f.Service.GetAsync(f.Host, waiting.Id, CancellationToken.None)).Status.Should().Be("awaiting_approval", "still approvable once the other run is done");
     }
 
     [Fact]
@@ -501,11 +503,11 @@ public class RunServiceTests
     {
         var f = new Fixture();
         f.Ops.StartAsync(Arg.Any<OperationStart>(), Arg.Any<CancellationToken>()).Returns<Task<string>>(_ => throw AppException.Conflict("Another operation is already running"));
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
 
-        var act = () => f.Service.ApproveAsync(run.Id, run.PlanHash!, f.Admin, default);
+        var act = () => f.Service.ApproveAsync(f.Host, run.Id, run.PlanHash!, f.Admin, CancellationToken.None);
         await act.Should().ThrowAsync<AppException>();
-        (await f.Service.GetAsync(run.Id, default)).Status.Should().Be("blocked");
+        (await f.Service.GetAsync(f.Host, run.Id, CancellationToken.None)).Status.Should().Be("blocked");
     }
 
     [Fact]
@@ -514,7 +516,7 @@ public class RunServiceTests
         var f = new Fixture();
         // policy auto, schedule auto, no approval required - but critical => the plan says not eligible
         f.World.CurrentPlan = WithUnattended(f.World.CurrentPlan, new Unattended(false, ["marked critical"]));
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, new ScheduledRun("s1", "nightly", "auto", 1, null), default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, new ScheduledRun("s1", "nightly", "auto", 1, null), CancellationToken.None, f.Host);
 
         run.Status.Should().Be("awaiting_approval");
         run.Trigger.Should().Be("schedule");
@@ -527,7 +529,7 @@ public class RunServiceTests
     {
         var f = new Fixture();
         f.World.CurrentPlan = WithUnattended(f.World.CurrentPlan, new Unattended(true, []));
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, new ScheduledRun("s1", "nightly", "auto", 1, null), default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, new ScheduledRun("s1", "nightly", "auto", 1, null), CancellationToken.None, f.Host);
 
         run.Status.Should().Be("approved");
         run.ApprovedBy.Should().Be("schedule:nightly");
@@ -541,7 +543,7 @@ public class RunServiceTests
     {
         var f = new Fixture();
         f.World.CurrentPlan = WithUnattended(f.World.CurrentPlan, new Unattended(true, []));
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, new ScheduledRun("s1", "nightly", "manual", 1, null), default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, new ScheduledRun("s1", "nightly", "manual", 1, null), CancellationToken.None, f.Host);
         run.Status.Should().Be("awaiting_approval");
     }
 
@@ -550,12 +552,12 @@ public class RunServiceTests
     {
         var f = new Fixture();
         f.World.CurrentPlan = f.World.CurrentPlan with { Blocked = new PlanBlocked("blocked_drift", "drifted") };
-        var blocked = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var blocked = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
         blocked.Status.Should().Be("blocked");
         blocked.Reason.Should().Be("drifted");
 
         f.World.CurrentPlan = f.World.CurrentPlan with { Blocked = new PlanBlocked("nothing_to_do", "all current") };
-        (await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default)).Status.Should().Be("skipped");
+        (await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host)).Status.Should().Be("skipped");
         f.Started.Should().BeEmpty();
     }
 
@@ -563,13 +565,13 @@ public class RunServiceTests
     public async Task Reject_only_applies_to_a_run_awaiting_approval()
     {
         var f = new Fixture();
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
-        var rejected = await f.Service.RejectAsync(run.Id, f.Admin, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
+        var rejected = await f.Service.RejectAsync(f.Host, run.Id, f.Admin, CancellationToken.None);
         rejected.Status.Should().Be("rejected");
         rejected.Reason.Should().Be("rejected by admin");
-        var again = () => f.Service.RejectAsync(run.Id, f.Admin, default);
+        var again = () => f.Service.RejectAsync(f.Host, run.Id, f.Admin, CancellationToken.None);
         await again.Should().ThrowAsync<AppException>();
-        var approve = () => f.Service.ApproveAsync(run.Id, run.PlanHash!, f.Admin, default);
+        var approve = () => f.Service.ApproveAsync(f.Host, run.Id, run.PlanHash!, f.Admin, CancellationToken.None);
         await approve.Should().ThrowAsync<AppException>();
     }
 
@@ -577,18 +579,18 @@ public class RunServiceTests
     public async Task Restore_needs_a_finished_update_run_the_target_as_confirmation_and_recovery_points()
     {
         var f = new Fixture();
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
-        var early = () => f.Service.RestoreAsync(run.Id, new RestoreBody("shop", null), f.Admin, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
+        var early = () => f.Service.RestoreAsync(f.Host, run.Id, new RestoreBody("shop", null), f.Admin, CancellationToken.None);
         (await early.Should().ThrowAsync<AppException>()).Which.Message.Should().Contain("restore applies to finished runs");
 
-        await f.Service.RejectAsync(run.Id, f.Admin, default);
-        var wrong = () => f.Service.RestoreAsync(run.Id, new RestoreBody("nope", null), f.Admin, default);
+        await f.Service.RejectAsync(f.Host, run.Id, f.Admin, CancellationToken.None);
+        var wrong = () => f.Service.RestoreAsync(f.Host, run.Id, new RestoreBody("nope", null), f.Admin, CancellationToken.None);
         (await wrong.Should().ThrowAsync<AppException>()).Which.Code.Should().Be(ErrorCode.ConfirmationRequired);
-        var none = () => f.Service.RestoreAsync(run.Id, new RestoreBody("shop", null), f.Admin, default);
+        var none = () => f.Service.RestoreAsync(f.Host, run.Id, new RestoreBody("shop", null), f.Admin, CancellationToken.None);
         (await none.Should().ThrowAsync<AppException>()).Which.Message.Should().Contain("no recovery points");
 
-        await f.World.Rollback.PutAsync(new Quaymaster.Domain.Updates.RollbackPoint("quaymaster-rollback/x:y", run.Id, "shop", "web", null, "nginx:1.27", RunWorld.Old, 0, 1, false), default);
-        var started = await f.Service.RestoreAsync(run.Id, new RestoreBody("shop", null), f.Admin, default);
+        await f.World.Rollback.PutAsync(new Quaymaster.Domain.Updates.RollbackPoint("quaymaster-rollback/x:y", run.Id, "shop", "web", null, "nginx:1.27", RunWorld.Old, 0, 1, false), CancellationToken.None);
+        var started = await f.Service.RestoreAsync(f.Host, run.Id, new RestoreBody("shop", null), f.Admin, CancellationToken.None);
         started.OperationId.Should().NotBeNullOrEmpty();
         f.Started.Single().Kind.Should().Be("maintenance.restore");
         f.Started.Single().Id.Should().BeNull("the restore operation has its own id");
@@ -598,13 +600,13 @@ public class RunServiceTests
     public async Task Read_only_mode_refuses_create_approve_and_restore()
     {
         var f = new Fixture();
-        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
+        var run = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
         f.World.Gateway.Policy.Returns(new Quaymaster.Domain.Safety.SafetyPolicy(new Quaymaster.Domain.Safety.SafetyOptions(true, [], [], [])));
 
         foreach (var act in new Func<Task>[]
         {
-            () => f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default),
-            () => f.Service.ApproveAsync(run.Id, run.PlanHash!, f.Admin, default),
+            () => f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host),
+            () => f.Service.ApproveAsync(f.Host, run.Id, run.PlanHash!, f.Admin, CancellationToken.None),
         })
         {
             (await act.Should().ThrowAsync<AppException>()).Which.Code.Should().Be(ErrorCode.ReadOnly);
@@ -615,15 +617,15 @@ public class RunServiceTests
     public async Task List_filters_by_status_and_target_newest_first()
     {
         var f = new Fixture();
-        var a = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
-        var b = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, default);
-        await f.Service.RejectAsync(a.Id, f.Admin, default);
+        var a = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
+        var b = await f.Service.CreateAsync(new CreateRunRequest("shop"), f.Admin, null, CancellationToken.None, f.Host);
+        await f.Service.RejectAsync(f.Host, a.Id, f.Admin, CancellationToken.None);
 
-        (await f.Service.ListAsync(50, null, null, default)).Runs.Select(r => r.Id).Should().Equal(b.Id, a.Id);
-        (await f.Service.ListAsync(50, "rejected", null, default)).Runs.Select(r => r.Id).Should().Equal(a.Id);
-        (await f.Service.ListAsync(50, null, "other", default)).Runs.Should().BeEmpty();
-        (await f.Service.ListAsync(1, null, null, default)).Runs.Should().ContainSingle();
-        var missing = () => f.Service.GetAsync("nope", default);
+        (await f.Service.ListAsync(f.Host, 50, null, null, CancellationToken.None)).Runs.Select(r => r.Id).Should().Equal(b.Id, a.Id);
+        (await f.Service.ListAsync(f.Host, 50, "rejected", null, CancellationToken.None)).Runs.Select(r => r.Id).Should().Equal(a.Id);
+        (await f.Service.ListAsync(f.Host, 50, null, "other", CancellationToken.None)).Runs.Should().BeEmpty();
+        (await f.Service.ListAsync(f.Host, 1, null, null, CancellationToken.None)).Runs.Should().ContainSingle();
+        var missing = () => f.Service.GetAsync(f.Host, "nope", CancellationToken.None);
         (await missing.Should().ThrowAsync<AppException>()).Which.Status.Should().Be(404);
     }
 

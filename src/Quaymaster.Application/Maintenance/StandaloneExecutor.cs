@@ -118,14 +118,15 @@ public sealed class StandaloneExecutor(
     public async Task<string> StartAsync(StandaloneRequest request, Actor actor, CancellationToken ct, string? host = null)
     {
         ArgumentNullException.ThrowIfNull(actor);
+        var resolvedHost = host ?? config.DefaultHost;
         var p = await PrepareAsync(request, ct);
-        if (await runs.RunningAsync(ct) is not null)
+        if (await runs.RunningAsync(resolvedHost, ct) is not null)
         {
             throw AppException.Conflict("Another maintenance run is in progress (one run at a time)");
         }
 
         var id = Guid.NewGuid().ToString();
-        await runs.InsertAsync(new NewRun(id, "update", "manual", p.Name, RunStatuses.Approved, null, null, actor.Name, new JsonObject { ["standalone"] = true }, Now()), ct);
+        await runs.InsertAsync(resolvedHost, new NewRun(id, "update", "manual", p.Name, RunStatuses.Approved, null, null, actor.Name, new JsonObject { ["standalone"] = true }, Now()), ct);
         await gateway.RecordAsync(
             new AuditScope(actor, "maintenance.standalone.start", p.Name, null),
             AuditOutcome.Success,
@@ -150,12 +151,12 @@ public sealed class StandaloneExecutor(
                         }
                     },
                     Id: id,
-                    Host: host ?? config.DefaultHost),
+                    Host: resolvedHost),
                 ct);
         }
         catch (AppException e)
         {
-            await runs.FinishAsync(id, RunStatuses.Blocked, null, null, e.Message, Now(), CancellationToken.None);
+            await runs.FinishAsync(resolvedHost, id, RunStatuses.Blocked, null, null, e.Message, Now(), CancellationToken.None);
             throw;
         }
 
@@ -170,7 +171,8 @@ public sealed class StandaloneExecutor(
     {
         ArgumentNullException.ThrowIfNull(p);
         ArgumentNullException.ThrowIfNull(ctx);
-        if (!await runs.MarkRunningAsync(runId, Now(), ct))
+        var host = ctx.Host;
+        if (!await runs.MarkRunningAsync(host, runId, Now(), ct))
         {
             throw AppException.Conflict("Run is no longer approved");
         }
@@ -179,16 +181,16 @@ public sealed class StandaloneExecutor(
         void Log(string t) => ctx.Log(t + "\n");
         async Task<T> Step<T>(string name, Func<Task<T>> fn)
         {
-            var sid = await runs.StartStepAsync(runId, ++seq, p.Name, name, Now(), CancellationToken.None);
+            var sid = await runs.StartStepAsync(host, runId, ++seq, p.Name, name, Now(), CancellationToken.None);
             try
             {
                 var v = await fn();
-                await runs.FinishStepAsync(sid, "succeeded", null, Now(), CancellationToken.None);
+                await runs.FinishStepAsync(host, sid, "succeeded", null, Now(), CancellationToken.None);
                 return v;
             }
             catch (Exception e)
             {
-                await runs.FinishStepAsync(sid, "failed", new JsonObject { ["error"] = e.Message }, Now(), CancellationToken.None);
+                await runs.FinishStepAsync(host, sid, "failed", new JsonObject { ["error"] = e.Message }, Now(), CancellationToken.None);
                 throw;
             }
         }
@@ -246,7 +248,7 @@ public sealed class StandaloneExecutor(
                 }
             });
             var spec = CloneSpecBuilder.Build(c.Raw, oldImage, repoTag);
-            intent = await runs.AddIntentAsync(new NewIntent(runId, p.Name, "standalone_clone", p.FromImageId, stagedId, [p.ContainerId]), Now(), CancellationToken.None);
+            intent = await runs.AddIntentAsync(host, new NewIntent(runId, p.Name, "standalone_clone", p.FromImageId, stagedId, [p.ContainerId]), Now(), CancellationToken.None);
 
             // the user-visible tag moves only now, immediately before the clone is created from it (RT-07)
             await images.TagAsync(stagedId, repoTag, ct);
@@ -399,12 +401,12 @@ public sealed class StandaloneExecutor(
 
         if (intent is { } iid)
         {
-            await runs.CompleteIntentAsync(iid, Now(), CancellationToken.None);
+            await runs.CompleteIntentAsync(host, iid, Now(), CancellationToken.None);
         }
 
         var outcome = status switch { RunStatuses.Completed => "updated", RunStatuses.RolledBack => "rolled_back", _ => "failed" };
         ctx.ReleaseLock(); // the terminal status below is the signal that the next run may start
-        await runs.FinishAsync(runId, status, new RunResult([new ServiceResult(p.Name, outcome, reason ?? string.Empty)], reason ?? status), guidance.Count > 0 ? guidance : null, reason, Now(), CancellationToken.None);
+        await runs.FinishAsync(host, runId, status, new RunResult([new ServiceResult(p.Name, outcome, reason ?? string.Empty)], reason ?? status), guidance.Count > 0 ? guidance : null, reason, Now(), CancellationToken.None);
         containers.Invalidate();
         await gateway.RecordAsync(
             new AuditScope(new Actor(requestedBy, null), "maintenance.run.finish", p.Name, null),

@@ -9,8 +9,8 @@ using Quaymaster.Application.Operations;
 using Quaymaster.Application.Stats;
 using Quaymaster.Application.Streaming;
 using Quaymaster.Application.Validation;
+using Quaymaster.Application.Maintenance;
 using Quaymaster.Domain.Identity;
-
 
 namespace Quaymaster.Api.Endpoints;
 
@@ -142,22 +142,27 @@ public static class StreamEndpoints
         });
 
         // Run progress: `snapshot` (one per recent run, oldest first), then `run` whenever a run changes (polled every 2 s).
-        api.MapGet("/stream/maintenance", async (HttpContext http, [FromServices] ISseHub hub, [FromServices] Application.Streaming.IMaintenanceStreamFeed feed) =>
+        api.MapGet("/stream/maintenance", async (HttpContext http, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
+            var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+            var hostName = q.Host(resolver, config.DefaultHost);
+            q.ThrowIfInvalid();
             var conn = hub.Open(http.RequireAuth());
-            await feed.AttachAsync(conn, http.RequestAborted);
+            var feed = resolver.GetServices(hostName).MaintenanceFeed;
+            await feed.AttachAsync(hostName, conn, http.RequestAborted);
             return new SseResult(conn);
         });
 
         // Live output of one run. A run id is also its operation id, so this is /stream/operations/:id with the run checked first;
         // a run whose operation record is gone (older than the operation history, or from before a restart) answers with its final status.
-        api.MapGet("/stream/maintenance/runs/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config, [FromServices] Application.Maintenance.IRunService runs) =>
+        api.MapGet("/stream/maintenance/runs/{id}", async (HttpContext http, string id, [FromServices] ISseHub hub, [FromServices] IHostServiceResolver resolver, [FromServices] QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var hostName = q.Host(resolver, config.DefaultHost);
             q.ThrowIfInvalid();
             var operations = resolver.GetServices(hostName).Operations;
-            var run = await runs.GetAsync(id, http.RequestAborted);
+            var runs = resolver.GetServices(hostName).RunService;
+            var run = await runs.GetAsync(hostName, id, http.RequestAborted);
             var conn = hub.Open(http.RequireAuth());
             if (await operations.GetAsync(hostName, id, http.RequestAborted) is null)
             {

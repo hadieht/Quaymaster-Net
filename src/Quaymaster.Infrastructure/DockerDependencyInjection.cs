@@ -112,11 +112,6 @@ public static class DockerDependencyInjection
         services.AddSingleton(new HealthTimings());
         services.AddSingleton<HealthGate>();
         services.AddSingleton<RunHooks>();
-        services.AddSingleton<IRunExecutor, RunExecutor>();
-        services.AddSingleton<IRunService, RunService>();
-        services.AddSingleton<IRunRecoveryService, RunRecoveryService>();
-        services.AddSingleton<IStandaloneService, StandaloneExecutor>();
-        services.AddSingleton<Application.Streaming.IMaintenanceStreamFeed, Application.Streaming.MaintenanceStreamFeed>();
 
         // Background collectors (shared, host-aware)
         services.AddSingleton<Monitors>();
@@ -124,7 +119,6 @@ public static class DockerDependencyInjection
         services.AddSingleton<IMonitorEvaluator>(sp => sp.GetRequiredService<MaintenanceMonitor>());
         services.AddSingleton<IMonitorSettingsService>(sp => sp.GetRequiredService<Monitors>());
         services.AddSingleton<IQMBackgroundTask>(sp => sp.GetRequiredService<Monitors>());
-        services.AddSingleton<IQMBackgroundTask, RetentionTask>();
 
         // SSE
         services.AddSingleton(config.Sse);
@@ -206,19 +200,6 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<HealthTimings>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<HealthGate>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<RunHooks>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunExecutor>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunService>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IRunRecoveryService>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStandaloneService>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Application.Streaming.IMaintenanceStreamFeed>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Monitors>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<MaintenanceMonitor>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IMonitorEvaluator>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IMonitorSettingsService>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<SseHub>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<ISseHub>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IStreamCounter>());
-            hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<TimeProvider>());
 
             // Per-host engine adapter
             var engine = new DockerEngineAdapter(endpoint);
@@ -280,6 +261,13 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton<StatsSampler>();
             hostServicesCollection.AddSingleton<IStatsSampler>(sp => sp.GetRequiredService<StatsSampler>());
 
+            // Per-host maintenance services
+            hostServicesCollection.AddSingleton<IRunExecutor, RunExecutor>();
+            hostServicesCollection.AddSingleton<IRunService, RunService>();
+            hostServicesCollection.AddSingleton<IRunRecoveryService, RunRecoveryService>();
+            hostServicesCollection.AddSingleton<IStandaloneService, StandaloneExecutor>();
+            hostServicesCollection.AddSingleton<Application.Streaming.IMaintenanceStreamFeed, Application.Streaming.MaintenanceStreamFeed>();
+
             // Build the host service provider
             var hostProvider = hostServicesCollection.BuildServiceProvider();
             hostProviders[name] = hostProvider;
@@ -321,7 +309,12 @@ public static class DockerDependencyInjection
                 Monitors = hostProvider.GetRequiredService<IMonitorSettingsService>(),
                 EventFeed = hostProvider.GetRequiredService<Broadcaster<DockerEventRecord>>(),
                 StatsFeed = hostProvider.GetRequiredService<Broadcaster<StatsSampleEvent>>(),
-                BackgroundTasks = backgroundTasks
+                BackgroundTasks = backgroundTasks,
+                RunService = hostProvider.GetRequiredService<IRunService>(),
+                RunExecutor = hostProvider.GetRequiredService<IRunExecutor>(),
+                RunRecovery = hostProvider.GetRequiredService<IRunRecoveryService>(),
+                StandaloneService = hostProvider.GetRequiredService<IStandaloneService>(),
+                MaintenanceFeed = hostProvider.GetRequiredService<Application.Streaming.IMaintenanceStreamFeed>()
             };
 
             hostConfigs[name] = hostDescriptor;

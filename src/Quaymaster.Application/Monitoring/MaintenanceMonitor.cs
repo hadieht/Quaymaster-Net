@@ -8,6 +8,7 @@ using Quaymaster.Application.Errors;
 using Quaymaster.Application.Maintenance;
 using Quaymaster.Application.Storage;
 using Quaymaster.Application.Updates;
+using Quaymaster.Application.Abstractions;
 using Quaymaster.Domain.Auditing;
 using Quaymaster.Domain.Maintenance;
 using Quaymaster.Domain.Registry;
@@ -36,12 +37,12 @@ public sealed partial class MaintenanceMonitor(
     IUpdateService updates,
     IImageCleanupService cleanup,
     IMonitorSettingsService settings,
-    ISystemService system,
     INotificationSink sink,
     IKvStore kv,
     QmConfig config,
     TimeProvider time,
-    ILogger<MaintenanceMonitor> log) : IMonitorEvaluator, IQMBackgroundTask
+    ILogger<MaintenanceMonitor> log,
+    IHostServiceResolver resolver) : IMonitorEvaluator, IQMBackgroundTask
 {
     public const string UpdateCheckKey = "monitor.updates.lastCheck";
 
@@ -78,7 +79,11 @@ public sealed partial class MaintenanceMonitor(
 
     public async Task TickAsync(CancellationToken ct)
     {
-        await Guarded("approvals", () => runs.ExpireApprovalsAsync(ct));
+        // Expire approvals for each host
+        foreach (var hostName in config.Hosts.Keys)
+        {
+            await Guarded($"{hostName}:approvals", () => runs.ExpireApprovalsAsync(hostName, ct));
+        }
         await Guarded("schedules", () => FireDueSchedulesAsync(ct));
         var s = await settings.GetAsync(ct);
         if (!s.Enabled)
@@ -168,7 +173,10 @@ public sealed partial class MaintenanceMonitor(
                 if (sc.Selector["project"]?.GetValue<string>() is { Length: > 0 } project)
                 {
                     var services = (sc.Selector["services"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? string.Empty).ToList();
-                    _ = await runs.CreateAsync(new CreateRunRequest(project, services, WindowId: sc.WindowId), actor, new ScheduledRun(sc.Id, sc.Name, sc.Mode, occurrence, sc.WindowId), ct);
+                    // Schedules are global config; they run on the default host for backward compatibility
+                    // (can be extended later to support per-host schedules)
+                    var host = config.DefaultHost;
+                    _ = await runs.CreateAsync(new CreateRunRequest(project, services, WindowId: sc.WindowId), actor, new ScheduledRun(sc.Id, sc.Name, sc.Mode, occurrence, sc.WindowId), ct, host);
                 }
 
                 break;
@@ -176,7 +184,7 @@ public sealed partial class MaintenanceMonitor(
                 {
                     var all = await updates.StatusesAsync(true, ct);
                     var avail = all.Where(x => x.State is "update_available" or "update_staged").ToList();
-                    await RecordSimpleAsync("image_check", sc, occurrence, $"{avail.Count} update(s) available, {all.Count} image(s) checked", actor, ct);
+                    await RecordSimpleAsync("image_check", sc, occurrence, $"{avail.Count} update(s) available, {all.Count} image(s) checked", actor, config.DefaultHost, ct);
                     if (avail.Count > 0)
                     {
                         AnnounceUpdates(avail);
@@ -196,7 +204,7 @@ public sealed partial class MaintenanceMonitor(
                         $"cleanup:{DateTimeOffset.FromUnixTimeMilliseconds(occurrence):yyyy-MM-dd}",
                         null,
                         new Dictionary<string, object?> { ["candidates"] = p.Candidates.Count, ["totalBytes"] = p.TotalBytes, ["protected"] = p.Protected.Count }));
-                    await RecordSimpleAsync("cleanup_report", sc, occurrence, $"{p.Candidates.Count} candidate(s), {p.Protected.Count} protected", actor, ct);
+                    await RecordSimpleAsync("cleanup_report", sc, occurrence, $"{p.Candidates.Count} candidate(s), {p.Protected.Count} protected", actor, config.DefaultHost, ct);
                     break;
                 }
 
@@ -207,12 +215,12 @@ public sealed partial class MaintenanceMonitor(
         }
     }
 
-    private async Task RecordSimpleAsync(string kind, ScheduleRecord sc, long occurrence, string summary, Actor actor, CancellationToken ct)
+    private async Task RecordSimpleAsync(string kind, ScheduleRecord sc, long occurrence, string summary, Actor actor, string host, CancellationToken ct)
     {
         var id = Guid.NewGuid().ToString();
         var now = Now();
-        await runStore.InsertAsync(new NewRun(id, kind, "schedule", sc.Name, RunStatuses.Completed, null, null, actor.Name, [], now, sc.Id, occurrence), ct);
-        await runStore.FinishAsync(id, RunStatuses.Completed, new RunResult([], summary), null, null, now, ct);
+        await runStore.InsertAsync(host, new NewRun(id, kind, "schedule", sc.Name, RunStatuses.Completed, null, null, actor.Name, [], now, sc.Id, occurrence), ct);
+        await runStore.FinishAsync(host, id, RunStatuses.Completed, new RunResult([], summary), null, null, now, ct);
     }
 
     // ---- upcoming maintenance ----------------------------------------------------------------------------------------------------
@@ -241,7 +249,7 @@ public sealed partial class MaintenanceMonitor(
         }
     }
 
-    // ---- updates available -----------------------------------------------------------------------------------------------------
+    // ---- updates available ------------------------------------------------------------------------------------------------------
 
     public async Task DailyUpdateCheckAsync(CancellationToken ct)
     {
@@ -278,17 +286,28 @@ public sealed partial class MaintenanceMonitor(
 
     public async Task CheckDiskFloorAsync(CancellationToken ct)
     {
-        var host = await system.HostAsync(ct);
-        if (host.DockerRoot is { Total: > 0 } root && root.Free < config.DiskFloorBytes)
+        foreach (var hostName in config.Hosts.Keys)
         {
-            sink.Notify(new NotificationEvent(
-                "host.disk_low",
-                "critical",
-                "Free space below QM_DISK_FLOOR_BYTES on the Docker root",
-                $"{root.Free / Math.Pow(1024, 3):F1} GiB free; updates that need to pull images are refused below {config.DiskFloorBytes / Math.Pow(1024, 3):F1} GiB.",
-                "disk-low",
-                6 * 3_600_000L,
-                new Dictionary<string, object?> { ["freeBytes"] = root.Free, ["floorBytes"] = config.DiskFloorBytes }));
+            try
+            {
+                var host = await resolver.GetServices(hostName).System.HostAsync(ct);
+                if (host.DockerRoot is { Total: > 0 } root && root.Free < config.DiskFloorBytes)
+                {
+                    sink.Notify(new NotificationEvent(
+                        "host.disk_low",
+                        "critical",
+                        "Free space below QM_DISK_FLOOR_BYTES on the Docker root",
+                        $"{root.Free / Math.Pow(1024, 3):F1} GiB free; updates that need to pull images are refused below {config.DiskFloorBytes / Math.Pow(1024, 3):F1} GiB.",
+                        $"disk-low:{hostName}",
+                        6 * 3_600_000L,
+                        new Dictionary<string, object?> { ["freeBytes"] = root.Free, ["floorBytes"] = config.DiskFloorBytes }));
+                }
+            }
+            catch (Exception e) when (e is AppException or HttpRequestException)
+            {
+                // host unavailable: log and continue
+                Log.HostUnavailable(log, hostName, e.Message);
+            }
         }
     }
 
@@ -305,5 +324,8 @@ public sealed partial class MaintenanceMonitor(
 
         [LoggerMessage(EventId = 153, Level = LogLevel.Information, Message = "Scheduled job type {JobType} of {Schedule} is not executed by this build")]
         public static partial void JobNotSupported(ILogger logger, string jobType, string schedule);
+
+        [LoggerMessage(EventId = 154, Level = LogLevel.Warning, Message = "Host {Host} unavailable for disk check: {Reason}")]
+        public static partial void HostUnavailable(ILogger logger, string host, string reason);
     }
 }

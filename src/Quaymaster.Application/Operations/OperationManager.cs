@@ -36,6 +36,9 @@ public interface IOperationContext
 {
     string Id { get; }
 
+    /// <summary>The host this operation is running on.</summary>
+    string Host { get; }
+
     /// <summary>Appends scrubbed output to the operation record and its live stream.</summary>
     void Log(string text);
 
