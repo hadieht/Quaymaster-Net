@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Console;
 using Quaymaster.Application.Maintenance;
 using Quaymaster.Application.Abstractions;
 using Quaymaster.Application.Background;
@@ -148,6 +150,20 @@ public static class DockerDependencyInjection
             };
             hostServicesCollection.AddSingleton(hostConfig);
             hostServicesCollection.AddSingleton(config.Sse);
+            hostServicesCollection.AddSingleton(TimeProvider.System);
+            // Configure logging for per-host services
+            hostServicesCollection.AddSingleton<ILoggerFactory>(sp =>
+            {
+                var factory = LoggerFactory.Create(logging =>
+                {
+                    logging.ClearProviders();
+                    logging.AddConsole();
+                    logging.SetMinimumLevel(LogLevel.Information);
+                });
+                return factory;
+            });
+            // Register generic ILogger<T> support
+            hostServicesCollection.AddTransient(typeof(ILogger<>), typeof(Logger<>));
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<Scrubber>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<IComposeCli>());
             hostServicesCollection.AddSingleton(sp => sp.GetRequiredService<ISelfProbe>());
