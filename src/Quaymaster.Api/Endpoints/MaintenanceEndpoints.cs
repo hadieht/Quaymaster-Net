@@ -96,30 +96,33 @@ public static class MaintenanceEndpoints
         });
 
         // ---- runs (T4b) -------------------------------------------------------------------------------------------------------
-        api.MapGet("/maintenance/runs", async (HttpContext http, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
+        api.MapGet("/maintenance/runs", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var limit = q.NumberInRange("limit", 1, 200, 50) ?? 50;
             var status = q.Text("status", 40);
             var target = q.Text("target", 200);
             var host = q.Host(resolver, config.DefaultHost);
+            var runs = resolver.GetServices(host).RunService;
             q.ThrowIfInvalid();
             return await runs.ListAsync(host, limit, status, target, http.RequestAborted);
         });
 
-        api.MapGet("/maintenance/runs/{id}", async (HttpContext http, string id, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
+        api.MapGet("/maintenance/runs/{id}", async (HttpContext http, string id, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var host = q.Host(resolver, config.DefaultHost);
+            var runs = resolver.GetServices(host).RunService;
             q.ThrowIfInvalid();
             return await runs.GetAsync(host, id, http.RequestAborted);
         });
 
         // Creates an update run from a fresh plan. It waits for approval unless <c>startNow</c> (+ <c>confirm</c> = project) or the unattended truth table holds.
-        admin.MapPost("/maintenance/runs", async (HttpContext http, IValidator<RunBody> validator, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
+        admin.MapPost("/maintenance/runs", async (HttpContext http, IValidator<RunBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var host = q.Host(resolver, config.DefaultHost);
+            var runs = resolver.GetServices(host).RunService;
             q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
             var run = await runs.CreateAsync(
@@ -131,28 +134,31 @@ public static class MaintenanceEndpoints
             return Results.Json(run, statusCode: run.Status is RunStatuses.Approved or RunStatuses.Running ? StatusCodes.Status202Accepted : StatusCodes.Status201Created);
         });
 
-        admin.MapPost("/maintenance/runs/{id}/approve", async (HttpContext http, string id, IValidator<ApproveBody> validator, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
+        admin.MapPost("/maintenance/runs/{id}/approve", async (HttpContext http, string id, IValidator<ApproveBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var host = q.Host(resolver, config.DefaultHost);
+            var runs = resolver.GetServices(host).RunService;
             q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return Results.Json(await runs.ApproveAsync(host, id, b.PlanHash!, http.ActorOf(), CancellationToken.None), statusCode: StatusCodes.Status202Accepted);
         });
 
-        admin.MapPost("/maintenance/runs/{id}/reject", async (HttpContext http, string id, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
+        admin.MapPost("/maintenance/runs/{id}/reject", async (HttpContext http, string id, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var host = q.Host(resolver, config.DefaultHost);
+            var runs = resolver.GetServices(host).RunService;
             q.ThrowIfInvalid();
             return await runs.RejectAsync(host, id, http.ActorOf(), CancellationToken.None);
         });
 
         // Config-clone update of a standalone (non-Compose) container; manual only. 202 with the run (+ <c>runId</c>); output streams on /stream/operations/:runId.
-        admin.MapPost("/maintenance/standalone", async (HttpContext http, IValidator<StandaloneBody> validator, IStandaloneService standalone, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
+        admin.MapPost("/maintenance/standalone", async (HttpContext http, IValidator<StandaloneBody> validator, IStandaloneService standalone, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var host = q.Host(resolver, config.DefaultHost);
+            var runs = resolver.GetServices(host).RunService;
             q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
             var runId = await standalone.StartAsync(new StandaloneRequest(b.Container!, b.Confirm), http.ActorOf(), CancellationToken.None, host);
@@ -162,10 +168,11 @@ public static class MaintenanceEndpoints
         });
 
         // One-click restore of the run's recovery points (confirm = the run's target).
-        admin.MapPost("/maintenance/runs/{id}/restore", async (HttpContext http, string id, IValidator<RestoreBody> validator, IRunService runs, IHostServiceResolver resolver, QmConfig config) =>
+        admin.MapPost("/maintenance/runs/{id}/restore", async (HttpContext http, string id, IValidator<RestoreBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var host = q.Host(resolver, config.DefaultHost);
+            var runs = resolver.GetServices(host).RunService;
             q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return Results.Json(await runs.RestoreAsync(host, id, b, http.ActorOf(), CancellationToken.None), statusCode: StatusCodes.Status202Accepted);
