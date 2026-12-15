@@ -22,8 +22,107 @@ public interface IHostServiceResolver
     HostConfig GetHost(string name);
     HostServices GetServices(string name);
     IServiceProvider GetHostProvider(string name);
+
+    /// <summary>
+    /// The registered hosts, in registration order. Backed by the <c>host_configs</c> table (seeded from
+    /// <c>QM_HOSTS</c> on first start) plus every host added at runtime through <see cref="AddHostAsync"/>.
+    /// </summary>
     IReadOnlyDictionary<string, HostConfig> GetHosts();
     string DefaultHost { get; }
+
+    /// <summary>
+    /// Persists a new host and builds its services so it is usable immediately. Throws <c>409 conflict</c> when a host
+    /// with the same name (case-insensitive) already exists. Background collectors for the new host start on the next
+    /// restart.
+    /// </summary>
+    Task<HostConfig> AddHostAsync(HostRegistration registration, CancellationToken ct);
+}
+
+/// <summary>A host to register at runtime (<c>POST /system/hosts</c>).</summary>
+public sealed record HostRegistration(string Name, string Endpoint, HostSafetyOverrides Safety);
+
+/// <summary>
+/// Per-host safety overrides as stored in <c>host_configs</c>. A <c>null</c> member inherits the global setting.
+/// </summary>
+public sealed record HostSafetyOverrides(
+    bool? ReadOnly = null,
+    IReadOnlyList<string>? ManagedScope = null,
+    IReadOnlyList<string>? VisibleScope = null,
+    IReadOnlyList<string>? ProtectedNames = null,
+    string? SelfContainer = null)
+{
+    public static readonly HostSafetyOverrides None = new();
+
+    /// <summary>The effective safety configuration: overrides on top of the global settings.</summary>
+    public HostSafetyConfig Resolve(QmConfig global)
+    {
+        ArgumentNullException.ThrowIfNull(global);
+        return new HostSafetyConfig(
+            ReadOnly ?? global.ReadOnly,
+            ManagedScope ?? global.ManagedScope,
+            VisibleScope ?? global.VisibleScope,
+            ProtectedNames ?? global.ProtectedNames,
+            SelfContainer ?? global.SelfContainer);
+    }
+
+    /// <summary>The overrides that make <paramref name="effective"/> differ from the global settings (seeding).</summary>
+    public static HostSafetyOverrides Diff(HostSafetyConfig effective, QmConfig global)
+    {
+        ArgumentNullException.ThrowIfNull(effective);
+        ArgumentNullException.ThrowIfNull(global);
+        return new HostSafetyOverrides(
+            effective.ReadOnly == global.ReadOnly ? null : effective.ReadOnly,
+            effective.ManagedScope.SequenceEqual(global.ManagedScope, StringComparer.Ordinal) ? null : effective.ManagedScope,
+            effective.VisibleScope.SequenceEqual(global.VisibleScope, StringComparer.Ordinal) ? null : effective.VisibleScope,
+            effective.ProtectedNames.SequenceEqual(global.ProtectedNames, StringComparer.Ordinal) ? null : effective.ProtectedNames,
+            string.Equals(effective.SelfContainer, global.SelfContainer, StringComparison.Ordinal) ? null : effective.SelfContainer);
+    }
+}
+
+/// <summary>A row of the <c>host_configs</c> table.</summary>
+public sealed record StoredHost(string Name, string Endpoint, HostSafetyOverrides Safety, DateTimeOffset CreatedAt);
+
+/// <summary>Persistence of the registered Docker hosts (<c>host_configs</c>). The database is the source of truth.</summary>
+public interface IHostConfigStore
+{
+    /// <summary>
+    /// Returns every stored host in registration order. When the table is empty it is first seeded with
+    /// <paramref name="seed"/> (the <c>QM_HOSTS</c> hosts). Synchronous: it runs once while the host context is built.
+    /// </summary>
+    IReadOnlyList<StoredHost> LoadOrSeed(IReadOnlyList<StoredHost> seed);
+
+    /// <summary>Inserts a host; returns <c>false</c> when the name (case-insensitive) is already taken.</summary>
+    Task<bool> TryAddAsync(StoredHost host, CancellationToken ct);
+}
+
+/// <summary>Validation rules for host names and Docker endpoints (shared by <c>QM_HOSTS</c> and the API).</summary>
+public static class HostRules
+{
+    public const int MaxNameLength = 64;
+
+    public const int MaxEndpointLength = 512;
+
+    public static bool IsValidName(string? name) =>
+        !string.IsNullOrEmpty(name) && name.Length <= MaxNameLength && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    public static bool IsValidEndpoint(string? endpoint)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint) || endpoint.Length > MaxEndpointLength)
+        {
+            return false;
+        }
+
+        foreach (var scheme in (ReadOnlySpan<string>)["unix://", "tcp://", "docker://"])
+        {
+            if (endpoint.StartsWith(scheme, StringComparison.Ordinal))
+            {
+                var rest = endpoint[scheme.Length..];
+                return rest.Length > 0 && !rest.Any(char.IsWhiteSpace) && !rest.Any(char.IsControl);
+            }
+        }
+
+        return false;
+    }
 }
 
 /// <summary>
@@ -75,13 +174,49 @@ public sealed class HostServices
 }
 
 /// <summary>
-/// Aggregate context holding all host configurations and services.
+/// Aggregate context holding all host configurations and services. Hosts can be added at runtime; readers always see
+/// a consistent, immutable snapshot (copy-on-write under a lock), so lookups never race a registration.
 /// </summary>
 public sealed class QmContext
 {
+    private readonly Lock _gate = new();
+    private volatile Snapshot _snapshot = new([], [], []);
+
     public required QmConfig Config { get; init; }
-    public required Dictionary<string, HostConfig> Hosts { get; init; }
-    public required Dictionary<string, HostServices> HostServices { get; init; }
-    public required Dictionary<string, IServiceProvider> HostProviders { get; init; }
+
     public required string DefaultHost { get; init; }
+
+    public IReadOnlyDictionary<string, HostConfig> Hosts => _snapshot.Hosts;
+
+    public IReadOnlyDictionary<string, HostServices> HostServices => _snapshot.Services;
+
+    public IReadOnlyDictionary<string, IServiceProvider> HostProviders => _snapshot.Providers;
+
+    /// <summary>Adds a host; returns <c>false</c> (and changes nothing) when the name is already registered.</summary>
+    public bool TryAdd(HostConfig host, HostServices services, IServiceProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(provider);
+        lock (_gate)
+        {
+            var current = _snapshot;
+            if (current.Hosts.Keys.Any(k => string.Equals(k, host.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            // Dictionary keeps insertion order while nothing is removed: hosts list in registration order.
+            _snapshot = new Snapshot(
+                new Dictionary<string, HostConfig>(current.Hosts, StringComparer.Ordinal) { [host.Name] = host },
+                new Dictionary<string, HostServices>(current.Services, StringComparer.Ordinal) { [host.Name] = services },
+                new Dictionary<string, IServiceProvider>(current.Providers, StringComparer.Ordinal) { [host.Name] = provider });
+            return true;
+        }
+    }
+
+    private sealed record Snapshot(
+        Dictionary<string, HostConfig> Hosts,
+        Dictionary<string, HostServices> Services,
+        Dictionary<string, IServiceProvider> Providers);
 }

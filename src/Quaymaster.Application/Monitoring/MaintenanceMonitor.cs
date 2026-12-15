@@ -77,7 +77,7 @@ public sealed partial class MaintenanceMonitor(
     public async Task TickAsync(CancellationToken ct)
     {
         // Expire approvals for each host
-        foreach (var hostName in config.Hosts.Keys)
+        foreach (var hostName in resolver.GetHosts().Keys)
         {
             await Guarded($"{hostName}:approvals", () => resolver.GetHostProvider(hostName).GetRequiredService<IRunService>().ExpireApprovalsAsync(hostName, ct));
         }
@@ -286,7 +286,7 @@ public sealed partial class MaintenanceMonitor(
 
     public async Task CheckDiskFloorAsync(CancellationToken ct)
     {
-        foreach (var hostName in config.Hosts.Keys)
+        foreach (var hostName in resolver.GetHosts().Keys)
         {
             try
             {

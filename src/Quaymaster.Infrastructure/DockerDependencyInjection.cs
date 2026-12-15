@@ -8,6 +8,7 @@ using Quaymaster.Application.Background;
 using Quaymaster.Application.Compose;
 using Quaymaster.Application.Configuration;
 using Quaymaster.Application.Docker;
+using Quaymaster.Application.Errors;
 using Quaymaster.Application.Events;
 using Quaymaster.Application.Monitoring;
 using Quaymaster.Application.Notifications;
@@ -113,291 +114,287 @@ public static class DockerDependencyInjection
         services.AddSingleton<ISseHub>(sp => sp.GetRequiredService<SseHub>());
         services.AddSingleton<IStreamCounter>(sp => sp.GetRequiredService<SseHub>());
 
-        // Build per-host collections. Providers are NOT built here: the root provider does not exist yet.
-        // They are built lazily in the QmContext factory below, once the root provider (sp) is available.
-        // Shared (root-registered) services are resolved from that captured root provider - never from the host
-        // provider itself (sp), which used to self-reference and deadlock (see sha-3845689 startup hang).
-        var hostCollections = new Dictionary<string, ServiceCollection>();
-        var engineInstances = new Dictionary<string, DockerEngineAdapter>();
-        var safetyPolicies = new Dictionary<string, SafetyPolicy>();
+        // Registered hosts live in the database (host_configs), seeded from QM_HOSTS on the first start.
+        services.AddSingleton<IHostConfigStore, HostConfigStore>();
 
-        // Captured by the host-collection factories below and assigned to the root provider in the QmContext factory.
-        IServiceProvider? root = null;
-
-        foreach (var (name, endpoint) in config.Hosts)
-        {
-            // Create a scoped service collection for this host
-            var hostServicesCollection = new ServiceCollection();
-
-            // Copy shared services that are needed
-            var hostSafety = config.HostSafety[name];
-            var hostConfig = config with
-            {
-                ReadOnly = hostSafety.ReadOnly,
-                ManagedScope = hostSafety.ManagedScope,
-                VisibleScope = hostSafety.VisibleScope,
-                ProtectedNames = hostSafety.ProtectedNames,
-                SelfContainer = hostSafety.SelfContainer
-            };
-            hostServicesCollection.AddSingleton(hostConfig);
-            hostServicesCollection.AddSingleton(config.Sse);
-            hostServicesCollection.AddSingleton(TimeProvider.System);
-            // Configure logging for per-host services
-            hostServicesCollection.AddLogging(logging =>
-            {
-                logging.ClearProviders();
-                logging.AddConsole();
-                logging.SetMinimumLevel(LogLevel.Information);
-            });
-            // Shared (root-registered) services: resolve from the captured root provider, not from this host's sp.
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<Scrubber>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IComposeCli>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<ISelfProbe>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IHostProbe>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IEventStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IStatsStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IStreamCounter>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IOperationStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IKvStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IIgnoreStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IAuditReader>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IAuditRepository>());
-            hostServicesCollection.AddSingleton<IAuditLog>(sp => new Quaymaster.Application.Audit.AuditLog(
-                root!.GetRequiredService<IAuditRepository>(),
-                sp.GetRequiredService<TimeProvider>(),
-                hostConfig.AuditRetentionDays,
-                root!.GetRequiredService<Quaymaster.Domain.Redaction.Scrubber>()));
-            hostServicesCollection.AddSingleton<IRunEnvironment, RunEnvironment>();
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IOperationManager>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<INotificationStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<INotificationTransport>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<NotificationService>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<INotificationService>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<INotificationSink>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<ISecretBox>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IImageChecksStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IStagedStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IRollbackStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IQuarantineStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IRegistryCredentialStore>());
-            // Per-host: needs IMutationGateway (per-host), so cannot be a root-activated singleton.
-            hostServicesCollection.AddSingleton<IRegistryCredentialService, RegistryCredentialService>();
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IRegistryClient>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IQuarantineService>());
-            // Per-host: needs IDockerEngine, IMutationGateway, ISystemService, host QmConfig.
-            hostServicesCollection.AddSingleton<IImageOps, ImageOps>();
-            // Per-host: needs IDockerEngine, IContainerService, ISystemService, host QmConfig.
-            hostServicesCollection.AddSingleton<IUpdateService, UpdateService>();
-            // Per-host: needs IMutationGateway, IOperationManager, IContainerService, ISystemService, host QmConfig.
-            hostServicesCollection.AddSingleton<IPullService, PullService>();
-            // Per-host: needs IDockerEngine.
-            hostServicesCollection.AddSingleton<IDfMeasurer, DfMeasurer>();
-            // Per-host: needs ISystemService.
-            hostServicesCollection.AddSingleton<IReclaimMeasurer, ReclaimMeasurer>();
-            // Per-host: needs IComposeService.
-            hostServicesCollection.AddSingleton<IComposeOwnershipProvider, ComposeOwnershipProvider>();
-            // Per-host: needs IMutationGateway.
-            hostServicesCollection.AddSingleton<IImageCleanupService, ImageCleanupService>();
-            // Per-host: needs IDockerEngine, IMutationGateway, IComposeOwnershipProvider, IDfMeasurer, IReclaimMeasurer.
-            hostServicesCollection.AddSingleton<IStorageCleanupService, StorageCleanupService>();
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IPolicyStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IWindowStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IScheduleStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IRunStore>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IProbeVerifier>());
-            hostServicesCollection.AddSingleton<PolicyService>();
-            hostServicesCollection.AddSingleton<IPolicyResolver>(sp => sp.GetRequiredService<PolicyService>());
-            // Per-host: needs IMutationGateway (per-host) for auditing, plus root-shared stores.
-            hostServicesCollection.AddSingleton<WindowService>();
-            hostServicesCollection.AddSingleton<ScheduleService>();
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IMaintenanceGate>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IHttpProbe>());
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<HealthTimings>());
-            hostServicesCollection.AddSingleton<HealthGate>();
-            hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<RunHooks>());
-
-            // Per-host engine adapter
-            var engine = new DockerEngineAdapter(endpoint);
-            hostServicesCollection.AddSingleton<IDockerEngine>(engine);
-            hostServicesCollection.AddSingleton<IDockerCommands>(engine);
-            hostServicesCollection.AddSingleton(engine);
-            engineInstances[name] = engine;
-
-            // Per-host safety policy (same options but per-host guard)
-            var safetyPolicy = new SafetyPolicy(new SafetyOptions(hostSafety.ReadOnly, hostSafety.ManagedScope, hostSafety.VisibleScope, hostSafety.ProtectedNames));
-            hostServicesCollection.AddSingleton(safetyPolicy);
-            safetyPolicies[name] = safetyPolicy;
-
-            // Per-host Docker bootstrap (self-detection, Docker root, mount roots)
-            hostServicesCollection.AddSingleton<DockerBootstrap>();
-            hostServicesCollection.AddSingleton<IMutationGateway, MutationGateway>();
-            hostServicesCollection.AddSingleton<IStackFiles>(sp =>
-            {
-                var bootstrap = sp.GetRequiredService<DockerBootstrap>();
-                return new StackFiles(hostConfig, () => bootstrap.DockerRoot, () => bootstrap.MountRoots);
-            });
-
-            // Per-host application services (host-local constructor injection via sp is intentional)
-            hostServicesCollection.AddSingleton<IContainerService>(sp => new ContainerService(
-                sp.GetRequiredService<IDockerEngine>(),
-                sp.GetRequiredService<IMutationGateway>(),
-                sp.GetRequiredService<IIgnoreList>(),
-                root!.GetRequiredService<Scrubber>(),
-                sp.GetRequiredService<QmConfig>(),
-                sp.GetRequiredService<Func<IRecreator>>(),
-                sp.GetRequiredService<TimeProvider>(),
-                name));
-            hostServicesCollection.AddSingleton<ComposeService>();
-            hostServicesCollection.AddSingleton<IComposeService>(sp => sp.GetRequiredService<ComposeService>());
-            hostServicesCollection.AddSingleton<IRecreator>(sp => sp.GetRequiredService<ComposeService>());
-            hostServicesCollection.AddSingleton<Func<IRecreator>>(sp => () => sp.GetRequiredService<IRecreator>());
-            hostServicesCollection.AddSingleton<IContainerQueries, ContainerQueries>();
-            hostServicesCollection.AddSingleton<IDiskUsageService, DiskUsageService>();
-            hostServicesCollection.AddSingleton<IInventoryService, InventoryService>();
-            hostServicesCollection.AddSingleton<ISystemService, SystemService>();
-
-            // Per-host ignore list and service (each host gets its own instance with isolated cache)
-            hostServicesCollection.AddSingleton<IIgnoreList, IgnoreList>();
-            hostServicesCollection.AddSingleton<IIgnoreService, IgnoreService>();
-
-            // Per-host EventQueries (needs host name for ignore list filtering)
-            hostServicesCollection.AddSingleton<IEventQueries>(sp => new EventQueries(
-                root!.GetRequiredService<IEventStore>(),
-                root!.GetRequiredService<IStatsStore>(),
-                sp.GetRequiredService<IIgnoreList>(),
-                name));
-
-            hostServicesCollection.AddSingleton<Monitors>();
-            hostServicesCollection.AddSingleton<IMonitorSettingsService>(sp => sp.GetRequiredService<Monitors>());
-
-            // Per-host broadcasters (for SSE feeds)
-            hostServicesCollection.AddSingleton<Broadcaster<DockerEventRecord>>();
-            hostServicesCollection.AddSingleton<Broadcaster<StatsSampleEvent>>();
-
-            // Per-host background tasks (registered but NOT as IQMBackgroundTask in host container)
-            // Register the host name string so EventWatcher and StatsSampler can resolve their 'string host' constructor parameter
-            hostServicesCollection.AddSingleton(name);
-            hostServicesCollection.AddSingleton<EventWatcher>();
-            hostServicesCollection.AddSingleton<IEventStreamStatus>(sp => sp.GetRequiredService<EventWatcher>());
-            hostServicesCollection.AddSingleton<StatsSampler>();
-            hostServicesCollection.AddSingleton<IStatsSampler>(sp => sp.GetRequiredService<StatsSampler>());
-
-            // Per-host maintenance services
-            hostServicesCollection.AddSingleton<IRunExecutor, RunExecutor>();
-            hostServicesCollection.AddSingleton<IRunService, RunService>();
-            hostServicesCollection.AddSingleton<IRunRecoveryService, RunRecoveryService>();
-            hostServicesCollection.AddSingleton<IStandaloneService, StandaloneExecutor>();
-            hostServicesCollection.AddSingleton<Application.Streaming.IMaintenanceStreamFeed, Application.Streaming.MaintenanceStreamFeed>();
-
-            // Per-host dry-run planner: per-host services (compose / containers / updates / system / gateway) come from sp,
-            // root-shared services (registry / policies / quarantine / run store) come from the captured root provider.
-            hostServicesCollection.AddSingleton<IPlanService>(sp => new PlannerService(
-                sp.GetRequiredService<IComposeService>(),
-                sp.GetRequiredService<IContainerService>(),
-                sp.GetRequiredService<IUpdateService>(),
-                root!.GetRequiredService<IRegistryClient>(),
-                sp.GetRequiredService<IPolicyResolver>(),
-                root!.GetRequiredService<IQuarantineStore>(),
-                sp.GetRequiredService<ISystemService>(),
-                root!.GetRequiredService<IRunStore>(),
-                sp.GetRequiredService<IMutationGateway>(),
-                sp.GetRequiredService<QmConfig>(),
-                sp.GetRequiredService<TimeProvider>()));
-
-            hostCollections[name] = hostServicesCollection;
-        }
-
-        // Register the aggregate context. Host providers are built here, once the root provider (sp) is available,
-        // so shared services resolve from the root and per-host services resolve from each host provider.
+        // The aggregate context. It is resolved only after StartupInitializer has migrated the database (hosted
+        // services and endpoints are the first consumers), so the stored hosts can be read here. Host providers are
+        // built per host by BuildHost with the root provider (sp): shared services resolve from the root and per-host
+        // services from each host provider - never from the host provider itself for root-registered services, which
+        // used to self-reference and deadlock (see sha-3845689 startup hang).
         services.AddSingleton<QmContext>(sp =>
         {
-            root = sp;
-            var hostProviders = new Dictionary<string, IServiceProvider>();
-            var hostConfigs = new Dictionary<string, HostConfig>();
-            var hostServices = new Dictionary<string, HostServices>();
+            var store = sp.GetRequiredService<IHostConfigStore>();
+            var now = sp.GetRequiredService<TimeProvider>().GetUtcNow();
+            var seed = config.Hosts
+                .Select(h => new StoredHost(h.Key, h.Value, HostSafetyOverrides.Diff(config.HostSafety[h.Key], config), now))
+                .ToList();
+            var stored = store.LoadOrSeed(seed);
 
-            foreach (var (name, hostCollection) in hostCollections)
-            {
-                // Build the host service provider. Root-registered shared services are resolved from the captured
-                // root provider via the `root!.GetRequiredService<T>()` factories above (no self-reference, so no
-                // deadlock). Per-host services registered concretely in this collection activate in the host
-                // context and pick up root-only dependencies via those same factories.
-                var hostProvider = hostCollection.BuildServiceProvider();
-                hostProviders[name] = hostProvider;
-
-                var engine = engineInstances[name];
-                var safetyPolicy = safetyPolicies[name];
-                var hostDescriptor = new HostConfig
-                {
-                    Name = name,
-                    Endpoint = config.Hosts[name],
-                    Engine = engine,
-                    SafetyPolicy = safetyPolicy,
-                    SelfContainerId = config.HostSafety[name].SelfContainer,
-                    MountRoots = hostProvider.GetRequiredService<IStackFiles>().AllowedRoots
-                };
-
-                var hostSvc = new HostServices
-                {
-                    Containers = hostProvider.GetRequiredService<IContainerService>(),
-                    Compose = hostProvider.GetRequiredService<IComposeService>(),
-                    Inventory = hostProvider.GetRequiredService<IInventoryService>(),
-                    DiskUsage = hostProvider.GetRequiredService<IDiskUsageService>(),
-                    StatsSampler = hostProvider.GetRequiredService<IStatsSampler>(),
-                    ImageOps = hostProvider.GetRequiredService<IImageOps>(),
-                    UpdateService = hostProvider.GetRequiredService<IUpdateService>(),
-                    ImageCleanup = hostProvider.GetRequiredService<IImageCleanupService>(),
-                    StorageCleanup = hostProvider.GetRequiredService<IStorageCleanupService>(),
-                    Queries = hostProvider.GetRequiredService<IContainerQueries>(),
-                    EventQueries = hostProvider.GetRequiredService<IEventQueries>(),
-                    System = hostProvider.GetRequiredService<ISystemService>(),
-                    Operations = hostProvider.GetRequiredService<IOperationManager>(),
-                    Ignore = hostProvider.GetRequiredService<IIgnoreService>(),
-                    Monitors = hostProvider.GetRequiredService<IMonitorSettingsService>(),
-                    EventFeed = hostProvider.GetRequiredService<Broadcaster<DockerEventRecord>>(),
-                    StatsFeed = hostProvider.GetRequiredService<Broadcaster<StatsSampleEvent>>(),
-                    BackgroundTasks = new List<IQMBackgroundTask>
-                    {
-                        hostProvider.GetRequiredService<EventWatcher>(),
-                        hostProvider.GetRequiredService<StatsSampler>()
-                    },
-                    RunService = hostProvider.GetRequiredService<IRunService>(),
-                    RunExecutor = hostProvider.GetRequiredService<IRunExecutor>(),
-                    RunRecovery = hostProvider.GetRequiredService<IRunRecoveryService>(),
-                    StandaloneService = hostProvider.GetRequiredService<IStandaloneService>(),
-                    MaintenanceFeed = hostProvider.GetRequiredService<Application.Streaming.IMaintenanceStreamFeed>()
-                };
-                hostConfigs[name] = hostDescriptor;
-                hostServices[name] = hostSvc;
-            }
-
-            return new QmContext
+            var context = new QmContext
             {
                 Config = config,
-                Hosts = hostConfigs,
-                HostServices = hostServices,
-                HostProviders = hostProviders,
-                DefaultHost = config.DefaultHost
+                DefaultHost = stored.Any(h => string.Equals(h.Name, config.DefaultHost, StringComparison.OrdinalIgnoreCase)) || stored.Count == 0
+                    ? config.DefaultHost
+                    : stored[0].Name,
             };
+            foreach (var host in stored)
+            {
+                var built = BuildHost(host.Name, host.Endpoint, host.Safety.Resolve(config), config, sp);
+                context.TryAdd(built.Config, built.Services, built.Provider);
+            }
+
+            return context;
         });
 
-        // Register helper to get host-scoped services
-        services.AddSingleton<IHostServiceResolver, HostServiceResolver>();
+        // Register helper to get host-scoped services (and to register hosts at runtime)
+        services.AddSingleton<IHostServiceResolver>(sp => new HostServiceResolver(
+            sp.GetRequiredService<QmContext>(),
+            sp.GetRequiredService<IHostConfigStore>(),
+            sp.GetRequiredService<TimeProvider>(),
+            (registration, safety) => BuildHost(registration.Name, registration.Endpoint, safety, config, sp)));
 
-        // Register per-host background tasks with the main host
-        foreach (var (name, hostConfig) in config.Hosts)
-        {
-            services.AddSingleton<IQMBackgroundTask>(sp =>
-            {
-                var resolver = sp.GetRequiredService<IHostServiceResolver>();
-                return new HostBackgroundTask(name, resolver);
-            });
-        }
+        // Per-host background tasks (event watcher, stats sampler) for every registered host, each isolated.
+        services.AddSingleton<IQMBackgroundTask, HostBackgroundSupervisor>();
 
         // after StartupInitializer (database first)
         services.AddHostedService<DockerStartupService>();
 
         return services;
+    }
+
+    /// <summary>A fully built host: descriptor, services and its own service provider.</summary>
+    internal sealed record BuiltHost(HostConfig Config, HostServices Services, IServiceProvider Provider);
+
+    /// <summary>
+    /// Builds the per-host service collection and provider for one Docker host. Root-registered shared services are
+    /// resolved from <paramref name="root"/>; per-host services from the host provider.
+    /// </summary>
+    internal static BuiltHost BuildHost(string name, string endpoint, HostSafetyConfig hostSafety, QmConfig config, IServiceProvider root)
+    {
+        // Create a service collection for this host
+        var hostServicesCollection = new ServiceCollection();
+
+        // Copy shared services that are needed
+        var hostConfig = config with
+        {
+            ReadOnly = hostSafety.ReadOnly,
+            ManagedScope = hostSafety.ManagedScope,
+            VisibleScope = hostSafety.VisibleScope,
+            ProtectedNames = hostSafety.ProtectedNames,
+            SelfContainer = hostSafety.SelfContainer
+        };
+        hostServicesCollection.AddSingleton(hostConfig);
+        hostServicesCollection.AddSingleton(config.Sse);
+        hostServicesCollection.AddSingleton(TimeProvider.System);
+        // Configure logging for per-host services
+        hostServicesCollection.AddLogging(logging =>
+        {
+            logging.ClearProviders();
+            logging.AddConsole();
+            logging.SetMinimumLevel(LogLevel.Information);
+        });
+        // Shared (root-registered) services: resolve from the captured root provider, not from this host's sp.
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<Scrubber>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IComposeCli>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<ISelfProbe>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IHostProbe>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IEventStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IStatsStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IStreamCounter>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IOperationStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IKvStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IIgnoreStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IAuditReader>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IAuditRepository>());
+        hostServicesCollection.AddSingleton<IAuditLog>(sp => new Quaymaster.Application.Audit.AuditLog(
+            root.GetRequiredService<IAuditRepository>(),
+            sp.GetRequiredService<TimeProvider>(),
+            hostConfig.AuditRetentionDays,
+            root.GetRequiredService<Quaymaster.Domain.Redaction.Scrubber>()));
+        hostServicesCollection.AddSingleton<IRunEnvironment, RunEnvironment>();
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IOperationManager>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<INotificationStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<INotificationTransport>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<NotificationService>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<INotificationService>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<INotificationSink>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<ISecretBox>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IImageChecksStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IStagedStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IRollbackStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IQuarantineStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IRegistryCredentialStore>());
+        // Per-host: needs IMutationGateway (per-host), so cannot be a root-activated singleton.
+        hostServicesCollection.AddSingleton<IRegistryCredentialService, RegistryCredentialService>();
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IRegistryClient>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IQuarantineService>());
+        // Per-host: needs IDockerEngine, IMutationGateway, ISystemService, host QmConfig.
+        hostServicesCollection.AddSingleton<IImageOps, ImageOps>();
+        // Per-host: needs IDockerEngine, IContainerService, ISystemService, host QmConfig.
+        hostServicesCollection.AddSingleton<IUpdateService, UpdateService>();
+        // Per-host: needs IMutationGateway, IOperationManager, IContainerService, ISystemService, host QmConfig.
+        hostServicesCollection.AddSingleton<IPullService, PullService>();
+        // Per-host: needs IDockerEngine.
+        hostServicesCollection.AddSingleton<IDfMeasurer, DfMeasurer>();
+        // Per-host: needs ISystemService.
+        hostServicesCollection.AddSingleton<IReclaimMeasurer, ReclaimMeasurer>();
+        // Per-host: needs IComposeService.
+        hostServicesCollection.AddSingleton<IComposeOwnershipProvider, ComposeOwnershipProvider>();
+        // Per-host: needs IMutationGateway.
+        hostServicesCollection.AddSingleton<IImageCleanupService, ImageCleanupService>();
+        // Per-host: needs IDockerEngine, IMutationGateway, IComposeOwnershipProvider, IDfMeasurer, IReclaimMeasurer.
+        hostServicesCollection.AddSingleton<IStorageCleanupService, StorageCleanupService>();
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IPolicyStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IWindowStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IScheduleStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IRunStore>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IProbeVerifier>());
+        hostServicesCollection.AddSingleton<PolicyService>();
+        hostServicesCollection.AddSingleton<IPolicyResolver>(sp => sp.GetRequiredService<PolicyService>());
+        // Per-host: needs IMutationGateway (per-host) for auditing, plus root-shared stores.
+        hostServicesCollection.AddSingleton<WindowService>();
+        hostServicesCollection.AddSingleton<ScheduleService>();
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IMaintenanceGate>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IHttpProbe>());
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<HealthTimings>());
+        hostServicesCollection.AddSingleton<HealthGate>();
+        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<RunHooks>());
+
+        // Per-host engine adapter
+        var engine = new DockerEngineAdapter(endpoint);
+        hostServicesCollection.AddSingleton<IDockerEngine>(engine);
+        hostServicesCollection.AddSingleton<IDockerCommands>(engine);
+        hostServicesCollection.AddSingleton(engine);
+
+        // Per-host safety policy (same options but per-host guard)
+        var safetyPolicy = new SafetyPolicy(new SafetyOptions(hostSafety.ReadOnly, hostSafety.ManagedScope, hostSafety.VisibleScope, hostSafety.ProtectedNames));
+        hostServicesCollection.AddSingleton(safetyPolicy);
+
+        // Per-host Docker bootstrap (self-detection, Docker root, mount roots)
+        hostServicesCollection.AddSingleton<DockerBootstrap>();
+        hostServicesCollection.AddSingleton<IMutationGateway, MutationGateway>();
+        hostServicesCollection.AddSingleton<IStackFiles>(sp =>
+        {
+            var bootstrap = sp.GetRequiredService<DockerBootstrap>();
+            return new StackFiles(hostConfig, () => bootstrap.DockerRoot, () => bootstrap.MountRoots);
+        });
+
+        // Per-host application services (host-local constructor injection via sp is intentional)
+        hostServicesCollection.AddSingleton<IContainerService>(sp => new ContainerService(
+            sp.GetRequiredService<IDockerEngine>(),
+            sp.GetRequiredService<IMutationGateway>(),
+            sp.GetRequiredService<IIgnoreList>(),
+            root.GetRequiredService<Scrubber>(),
+            sp.GetRequiredService<QmConfig>(),
+            sp.GetRequiredService<Func<IRecreator>>(),
+            sp.GetRequiredService<TimeProvider>(),
+            name));
+        hostServicesCollection.AddSingleton<ComposeService>();
+        hostServicesCollection.AddSingleton<IComposeService>(sp => sp.GetRequiredService<ComposeService>());
+        hostServicesCollection.AddSingleton<IRecreator>(sp => sp.GetRequiredService<ComposeService>());
+        hostServicesCollection.AddSingleton<Func<IRecreator>>(sp => () => sp.GetRequiredService<IRecreator>());
+        hostServicesCollection.AddSingleton<IContainerQueries, ContainerQueries>();
+        hostServicesCollection.AddSingleton<IDiskUsageService, DiskUsageService>();
+        hostServicesCollection.AddSingleton<IInventoryService, InventoryService>();
+        hostServicesCollection.AddSingleton<ISystemService, SystemService>();
+
+        // Per-host ignore list and service (each host gets its own instance with isolated cache)
+        hostServicesCollection.AddSingleton<IIgnoreList, IgnoreList>();
+        hostServicesCollection.AddSingleton<IIgnoreService, IgnoreService>();
+
+        // Per-host EventQueries (needs host name for ignore list filtering)
+        hostServicesCollection.AddSingleton<IEventQueries>(sp => new EventQueries(
+            root.GetRequiredService<IEventStore>(),
+            root.GetRequiredService<IStatsStore>(),
+            sp.GetRequiredService<IIgnoreList>(),
+            name));
+
+        hostServicesCollection.AddSingleton<Monitors>();
+        hostServicesCollection.AddSingleton<IMonitorSettingsService>(sp => sp.GetRequiredService<Monitors>());
+
+        // Per-host broadcasters (for SSE feeds)
+        hostServicesCollection.AddSingleton<Broadcaster<DockerEventRecord>>();
+        hostServicesCollection.AddSingleton<Broadcaster<StatsSampleEvent>>();
+
+        // Per-host background tasks (registered but NOT as IQMBackgroundTask in host container)
+        // Register the host name string so EventWatcher and StatsSampler can resolve their 'string host' constructor parameter
+        hostServicesCollection.AddSingleton(name);
+        hostServicesCollection.AddSingleton<EventWatcher>();
+        hostServicesCollection.AddSingleton<IEventStreamStatus>(sp => sp.GetRequiredService<EventWatcher>());
+        hostServicesCollection.AddSingleton<StatsSampler>();
+        hostServicesCollection.AddSingleton<IStatsSampler>(sp => sp.GetRequiredService<StatsSampler>());
+
+        // Per-host maintenance services
+        hostServicesCollection.AddSingleton<IRunExecutor, RunExecutor>();
+        hostServicesCollection.AddSingleton<IRunService, RunService>();
+        hostServicesCollection.AddSingleton<IRunRecoveryService, RunRecoveryService>();
+        hostServicesCollection.AddSingleton<IStandaloneService, StandaloneExecutor>();
+        hostServicesCollection.AddSingleton<Application.Streaming.IMaintenanceStreamFeed, Application.Streaming.MaintenanceStreamFeed>();
+
+        // Per-host dry-run planner: per-host services (compose / containers / updates / system / gateway) come from sp,
+        // root-shared services (registry / policies / quarantine / run store) come from the captured root provider.
+        hostServicesCollection.AddSingleton<IPlanService>(sp => new PlannerService(
+            sp.GetRequiredService<IComposeService>(),
+            sp.GetRequiredService<IContainerService>(),
+            sp.GetRequiredService<IUpdateService>(),
+            root.GetRequiredService<IRegistryClient>(),
+            sp.GetRequiredService<IPolicyResolver>(),
+            root.GetRequiredService<IQuarantineStore>(),
+            sp.GetRequiredService<ISystemService>(),
+            root.GetRequiredService<IRunStore>(),
+            sp.GetRequiredService<IMutationGateway>(),
+            sp.GetRequiredService<QmConfig>(),
+            sp.GetRequiredService<TimeProvider>()));
+
+        // Build the host service provider. Root-registered shared services are resolved from the root provider
+        // via the `root.GetRequiredService<T>()` factories above (no self-reference, so no deadlock).
+        var hostProvider = hostServicesCollection.BuildServiceProvider();
+
+        var hostDescriptor = new HostConfig
+        {
+            Name = name,
+            Endpoint = endpoint,
+            Engine = engine,
+            SafetyPolicy = safetyPolicy,
+            SelfContainerId = hostSafety.SelfContainer,
+            MountRoots = hostProvider.GetRequiredService<IStackFiles>().AllowedRoots
+        };
+
+        var hostSvc = new HostServices
+        {
+            Containers = hostProvider.GetRequiredService<IContainerService>(),
+            Compose = hostProvider.GetRequiredService<IComposeService>(),
+            Inventory = hostProvider.GetRequiredService<IInventoryService>(),
+            DiskUsage = hostProvider.GetRequiredService<IDiskUsageService>(),
+            StatsSampler = hostProvider.GetRequiredService<IStatsSampler>(),
+            ImageOps = hostProvider.GetRequiredService<IImageOps>(),
+            UpdateService = hostProvider.GetRequiredService<IUpdateService>(),
+            ImageCleanup = hostProvider.GetRequiredService<IImageCleanupService>(),
+            StorageCleanup = hostProvider.GetRequiredService<IStorageCleanupService>(),
+            Queries = hostProvider.GetRequiredService<IContainerQueries>(),
+            EventQueries = hostProvider.GetRequiredService<IEventQueries>(),
+            System = hostProvider.GetRequiredService<ISystemService>(),
+            Operations = hostProvider.GetRequiredService<IOperationManager>(),
+            Ignore = hostProvider.GetRequiredService<IIgnoreService>(),
+            Monitors = hostProvider.GetRequiredService<IMonitorSettingsService>(),
+            EventFeed = hostProvider.GetRequiredService<Broadcaster<DockerEventRecord>>(),
+            StatsFeed = hostProvider.GetRequiredService<Broadcaster<StatsSampleEvent>>(),
+            BackgroundTasks = new List<IQMBackgroundTask>
+            {
+                hostProvider.GetRequiredService<EventWatcher>(),
+                hostProvider.GetRequiredService<StatsSampler>(),
+                // Container/host alerts, evaluated against this host's own thresholds (monitor.settings:{host}).
+                hostProvider.GetRequiredService<Monitors>()
+            },
+            RunService = hostProvider.GetRequiredService<IRunService>(),
+            RunExecutor = hostProvider.GetRequiredService<IRunExecutor>(),
+            RunRecovery = hostProvider.GetRequiredService<IRunRecoveryService>(),
+            StandaloneService = hostProvider.GetRequiredService<IStandaloneService>(),
+            MaintenanceFeed = hostProvider.GetRequiredService<Application.Streaming.IMaintenanceStreamFeed>()
+        };
+
+        return new BuiltHost(hostDescriptor, hostSvc, hostProvider);
     }
 }
 
@@ -425,13 +422,80 @@ public sealed class HostBackgroundTask : IQMBackgroundTask
     }
 }
 
+/// <summary>
+/// Runs the per-host background services (event watcher, stats sampler) of every host registered at start-up, each
+/// host isolated: a crashing host is restarted with exponential backoff without affecting the others. Hosts added at
+/// runtime start their collectors on the next restart.
+/// </summary>
+internal sealed partial class HostBackgroundSupervisor(IHostServiceResolver resolver, ILogger<HostBackgroundSupervisor> log) : IQMBackgroundTask
+{
+    private static readonly TimeSpan FirstRestartDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaxRestartDelay = TimeSpan.FromMinutes(5);
+
+    public string Name => "host-background";
+
+    public Task RunAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(resolver.GetHosts().Keys.Select(name => RunIsolatedAsync(new HostBackgroundTask(name, resolver), stoppingToken)));
+
+    private async Task RunIsolatedAsync(HostBackgroundTask task, CancellationToken ct)
+    {
+        var delay = FirstRestartDelay;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await task.RunAsync(ct);
+                return;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+#pragma warning disable CA1031 // one crashing host must never stop the others
+            catch (Exception e)
+#pragma warning restore CA1031
+            {
+                Log.HostTaskCrashed(log, e, task.Name);
+            }
+
+            try
+            {
+                await Task.Delay(delay, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRestartDelay.Ticks));
+        }
+    }
+
+    private static partial class Log
+    {
+        [LoggerMessage(EventId = 160, Level = LogLevel.Error, Message = "Background task {Name} crashed; restarting after a delay")]
+        public static partial void HostTaskCrashed(ILogger logger, Exception exception, string name);
+    }
+}
+
 public sealed class HostServiceResolver : IHostServiceResolver
 {
     private readonly QmContext _context;
+    private readonly IHostConfigStore _store;
+    private readonly TimeProvider _time;
+    private readonly Func<HostRegistration, HostSafetyConfig, DockerDependencyInjection.BuiltHost> _build;
+    private readonly SemaphoreSlim _addGate = new(1, 1);
 
-    public HostServiceResolver(QmContext context)
+    internal HostServiceResolver(
+        QmContext context,
+        IHostConfigStore store,
+        TimeProvider time,
+        Func<HostRegistration, HostSafetyConfig, DockerDependencyInjection.BuiltHost> build)
     {
         _context = context;
+        _store = store;
+        _time = time;
+        _build = build;
     }
 
     public HostConfig GetHost(string name) => _context.Hosts[name];
@@ -443,4 +507,39 @@ public sealed class HostServiceResolver : IHostServiceResolver
     public IReadOnlyDictionary<string, HostConfig> GetHosts() => _context.Hosts;
 
     public string DefaultHost => _context.DefaultHost;
+
+    public async Task<HostConfig> AddHostAsync(HostRegistration registration, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(registration);
+        await _addGate.WaitAsync(ct);
+        try
+        {
+            if (Exists(registration.Name))
+            {
+                throw Duplicate(registration.Name);
+            }
+
+            var stored = new StoredHost(registration.Name, registration.Endpoint, registration.Safety, _time.GetUtcNow());
+            if (!await _store.TryAddAsync(stored, ct))
+            {
+                throw Duplicate(registration.Name);
+            }
+
+            var built = _build(registration, registration.Safety.Resolve(_context.Config));
+            if (!_context.TryAdd(built.Config, built.Services, built.Provider))
+            {
+                throw Duplicate(registration.Name);
+            }
+
+            return built.Config;
+        }
+        finally
+        {
+            _addGate.Release();
+        }
+    }
+
+    private bool Exists(string name) => _context.Hosts.Keys.Any(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+
+    private static AppException Duplicate(string name) => AppException.Conflict($"A host named \"{name}\" already exists");
 }
