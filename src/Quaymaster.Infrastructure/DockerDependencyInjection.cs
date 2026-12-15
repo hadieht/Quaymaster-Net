@@ -65,10 +65,9 @@ public static class DockerDependencyInjection
         // Shared application services
         services.AddSingleton<IOperationManager, OperationManager>();
         services.AddSingleton<Func<IRecreator>>(sp => () => sp.GetRequiredService<IRecreator>());
-        // Maintenance policy resolver: registered at root so endpoint parameters (e.g. /maintenance/policies)
-        // resolve it from the application services. Per-host overrides live in the host collections below.
-        services.AddSingleton<PolicyService>();
-        services.AddSingleton<IPolicyResolver>(sp => sp.GetRequiredService<PolicyService>());
+        // Maintenance policy resolver: NOT registered at root - PolicyService needs IMutationGateway
+        // which is per-host only. PolicyService / IPolicyResolver are registered per host below and
+        // endpoints resolve them via IHostServiceResolver for a validated host.
 
         // Notifications (T5): the sink the monitors / maintenance engine emit into is the real dispatcher
         services.AddSingleton<INotificationStore, Quaymaster.Infrastructure.Persistence.Repositories.NotificationStore>();
@@ -78,7 +77,10 @@ public static class DockerDependencyInjection
         services.AddSingleton<INotificationSink>(sp => sp.GetRequiredService<NotificationService>());
         services.AddSingleton<IQMBackgroundTask, NotificationWorker>();
 
-        // Updates, image / volume / network removal, storage cleanup, registry credentials (T3)
+        // Updates, image / volume / network removal, storage cleanup, registry credentials (T3).
+        // NOT registered at root: these services need per-host dependencies (IDockerEngine,
+        // IMutationGateway, IContainerService, ...). They are registered per host below and
+        // endpoints resolve them via IHostServiceResolver for a validated host.
         services.AddSingleton<ISecretBox>(_ => new Quaymaster.Infrastructure.Security.SecretBox(config.SecretKey.Bytes));
         services.AddSingleton<IImageChecksStore, ImageChecksStore>();
         services.AddSingleton<IStagedStore, StagedStore>();
@@ -87,15 +89,6 @@ public static class DockerDependencyInjection
         services.AddSingleton<IRegistryCredentialStore, RegistryCredentialStore>();
         services.AddSingleton<IRegistryClient>(sp => Quaymaster.Infrastructure.Registry.RegistryClientFactory.Create(config, sp.GetRequiredService<IRegistryCredentialStore>(), sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IQuarantineService, QuarantineService>();
-        services.AddSingleton<IImageOps, ImageOps>();
-        services.AddSingleton<IUpdateService, UpdateService>();
-        services.AddSingleton<IPullService, PullService>();
-        services.AddSingleton<IRegistryCredentialService, RegistryCredentialService>();
-        services.AddSingleton<IDfMeasurer, DfMeasurer>();
-        services.AddSingleton<IReclaimMeasurer, ReclaimMeasurer>();
-        services.AddSingleton<IComposeOwnershipProvider, ComposeOwnershipProvider>();
-        services.AddSingleton<IImageCleanupService, ImageCleanupService>();
-        services.AddSingleton<IStorageCleanupService, StorageCleanupService>();
 
         // Maintenance configuration + dry-run planner (T4a)
         services.AddSingleton<IPolicyStore, PolicyStore>();
@@ -103,8 +96,6 @@ public static class DockerDependencyInjection
         services.AddSingleton<IScheduleStore, ScheduleStore>();
         services.AddSingleton<IRunStore, RunStore>();
         services.AddSingleton<IProbeVerifier, HttpProbeVerifier>();
-        services.AddSingleton<WindowService>();
-        services.AddSingleton<ScheduleService>();
 
         // Run lifecycle: executor, approval, rollback, restore, crash recovery (T4b)
         services.AddSingleton<IMaintenanceGate, MaintenanceGate>();
@@ -216,6 +207,9 @@ public static class DockerDependencyInjection
             hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IProbeVerifier>());
             hostServicesCollection.AddSingleton<PolicyService>();
             hostServicesCollection.AddSingleton<IPolicyResolver>(sp => sp.GetRequiredService<PolicyService>());
+            // Per-host: needs IMutationGateway (per-host) for auditing, plus root-shared stores.
+            hostServicesCollection.AddSingleton<WindowService>();
+            hostServicesCollection.AddSingleton<ScheduleService>();
             hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IMaintenanceGate>());
             hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<IHttpProbe>());
             hostServicesCollection.AddSingleton(_ => root!.GetRequiredService<HealthTimings>());

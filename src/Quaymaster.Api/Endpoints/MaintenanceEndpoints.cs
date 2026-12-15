@@ -25,62 +25,89 @@ public static class MaintenanceEndpoints
         var admin = api.MapGroup(string.Empty).RequireCapability(Capability.Write);
 
         // ---- policies ---------------------------------------------------------------------------------------------------------
-        api.MapGet("/maintenance/policies", async (HttpContext http, PolicyService policies) => await policies.ListAsync(http.RequestAborted));
+        api.MapGet("/maintenance/policies", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
+        {
+            var host = ReadOnlyHost(http, resolver, config);
+            return await resolver.GetHostProvider(host).GetRequiredService<PolicyService>().ListAsync(http.RequestAborted);
+        });
 
-        api.MapGet("/maintenance/policies/effective", async (HttpContext http, IPolicyResolver policies) =>
+        api.MapGet("/maintenance/policies/effective", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var project = q.Text("project", 100);
             var service = q.Text("service", 100);
             var container = q.Text("container", 200);
             q.ThrowIfInvalid();
-            return await policies.ResolveAsync(project, service, container, http.RequestAborted);
+            var host = ReadOnlyHost(http, resolver, config);
+            return await resolver.GetHostProvider(host).GetRequiredService<IPolicyResolver>().ResolveAsync(project, service, container, http.RequestAborted);
         });
 
-        admin.MapPut("/maintenance/policies/{kind}/{key}", async (HttpContext http, string kind, string key, PolicyService policies) =>
+        admin.MapPut("/maintenance/policies/{kind}/{key}", async (HttpContext http, string kind, string key, IHostServiceResolver resolver, QmConfig config) =>
         {
+            var host = ReadOnlyHost(http, resolver, config);
             var body = await StrictJsonBody.ParseAsync<System.Text.Json.Nodes.JsonObject>(http);
-            return await policies.PutAsync(kind, key, body, http.ActorOf(), http.RequestAborted);
+            return await resolver.GetHostProvider(host).GetRequiredService<PolicyService>().PutAsync(kind, key, body, http.ActorOf(), http.RequestAborted);
         });
 
-        admin.MapDelete("/maintenance/policies/{kind}/{key}", async (HttpContext http, string kind, string key, PolicyService policies) =>
-            await policies.DeleteAsync(kind, key, http.ActorOf(), http.RequestAborted));
+        admin.MapDelete("/maintenance/policies/{kind}/{key}", async (HttpContext http, string kind, string key, IHostServiceResolver resolver, QmConfig config) =>
+        {
+            var host = ReadOnlyHost(http, resolver, config);
+            return await resolver.GetHostProvider(host).GetRequiredService<PolicyService>().DeleteAsync(kind, key, http.ActorOf(), http.RequestAborted);
+        });
 
         // ---- windows ----------------------------------------------------------------------------------------------------------
-        api.MapGet("/maintenance/windows", async (HttpContext http, WindowService windows) => await windows.ListAsync(http.RequestAborted));
-
-        admin.MapPost("/maintenance/windows", async (HttpContext http, IValidator<WindowBody> validator, WindowService windows) =>
+        api.MapGet("/maintenance/windows", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var body = await StrictJsonBody.ReadAsync(http, validator);
-            return Results.Json(await windows.CreateAsync(body, http.ActorOf(), http.RequestAborted), statusCode: StatusCodes.Status201Created);
+            var host = ReadOnlyHost(http, resolver, config);
+            return await resolver.GetHostProvider(host).GetRequiredService<WindowService>().ListAsync(http.RequestAborted);
         });
 
-        admin.MapPut("/maintenance/windows/{id}", async (HttpContext http, string id, IValidator<WindowBody> validator, WindowService windows) =>
+        admin.MapPost("/maintenance/windows", async (HttpContext http, IValidator<WindowBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
+            var host = ReadOnlyHost(http, resolver, config);
             var body = await StrictJsonBody.ReadAsync(http, validator);
-            return await windows.UpdateAsync(id, body, http.ActorOf(), http.RequestAborted);
+            return Results.Json(await resolver.GetHostProvider(host).GetRequiredService<WindowService>().CreateAsync(body, http.ActorOf(), http.RequestAborted), statusCode: StatusCodes.Status201Created);
         });
 
-        admin.MapDelete("/maintenance/windows/{id}", async (HttpContext http, string id, WindowService windows) =>
-            await windows.DeleteAsync(id, http.ActorOf(), http.RequestAborted));
+        admin.MapPut("/maintenance/windows/{id}", async (HttpContext http, string id, IValidator<WindowBody> validator, IHostServiceResolver resolver, QmConfig config) =>
+        {
+            var host = ReadOnlyHost(http, resolver, config);
+            var body = await StrictJsonBody.ReadAsync(http, validator);
+            return await resolver.GetHostProvider(host).GetRequiredService<WindowService>().UpdateAsync(id, body, http.ActorOf(), http.RequestAborted);
+        });
+
+        admin.MapDelete("/maintenance/windows/{id}", async (HttpContext http, string id, IHostServiceResolver resolver, QmConfig config) =>
+        {
+            var host = ReadOnlyHost(http, resolver, config);
+            return await resolver.GetHostProvider(host).GetRequiredService<WindowService>().DeleteAsync(id, http.ActorOf(), http.RequestAborted);
+        });
 
         // ---- schedules --------------------------------------------------------------------------------------------------------
-        api.MapGet("/maintenance/schedules", async (HttpContext http, ScheduleService schedules) => await schedules.ListAsync(http.RequestAborted));
-
-        admin.MapPost("/maintenance/schedules", async (HttpContext http, IValidator<ScheduleBody> validator, ScheduleService schedules) =>
+        api.MapGet("/maintenance/schedules", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var body = await StrictJsonBody.ReadAsync(http, validator);
-            return Results.Json(await schedules.CreateAsync(body, http.ActorOf(), http.RequestAborted), statusCode: StatusCodes.Status201Created);
+            var host = ReadOnlyHost(http, resolver, config);
+            return await resolver.GetHostProvider(host).GetRequiredService<ScheduleService>().ListAsync(http.RequestAborted);
         });
 
-        admin.MapPut("/maintenance/schedules/{id}", async (HttpContext http, string id, IValidator<ScheduleBody> validator, ScheduleService schedules) =>
+        admin.MapPost("/maintenance/schedules", async (HttpContext http, IValidator<ScheduleBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
+            var host = ReadOnlyHost(http, resolver, config);
             var body = await StrictJsonBody.ReadAsync(http, validator);
-            return await schedules.UpdateAsync(id, body, http.ActorOf(), http.RequestAborted);
+            return Results.Json(await resolver.GetHostProvider(host).GetRequiredService<ScheduleService>().CreateAsync(body, http.ActorOf(), http.RequestAborted), statusCode: StatusCodes.Status201Created);
         });
 
-        admin.MapDelete("/maintenance/schedules/{id}", async (HttpContext http, string id, ScheduleService schedules) =>
-            await schedules.DeleteAsync(id, http.ActorOf(), http.RequestAborted));
+        admin.MapPut("/maintenance/schedules/{id}", async (HttpContext http, string id, IValidator<ScheduleBody> validator, IHostServiceResolver resolver, QmConfig config) =>
+        {
+            var host = ReadOnlyHost(http, resolver, config);
+            var body = await StrictJsonBody.ReadAsync(http, validator);
+            return await resolver.GetHostProvider(host).GetRequiredService<ScheduleService>().UpdateAsync(id, body, http.ActorOf(), http.RequestAborted);
+        });
+
+        admin.MapDelete("/maintenance/schedules/{id}", async (HttpContext http, string id, IHostServiceResolver resolver, QmConfig config) =>
+        {
+            var host = ReadOnlyHost(http, resolver, config);
+            return await resolver.GetHostProvider(host).GetRequiredService<ScheduleService>().DeleteAsync(id, http.ActorOf(), http.RequestAborted);
+        });
 
         // ---- dry run ----------------------------------------------------------------------------------------------------------
         // Preflight, validate, check, impact. Stores the plan as a <c>dry_run</c> run; changes and pulls nothing.
@@ -180,5 +207,13 @@ public static class MaintenanceEndpoints
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return Results.Json(await runs.RestoreAsync(host, id, b, http.ActorOf(), CancellationToken.None), statusCode: StatusCodes.Status202Accepted);
         });
+    }
+
+    private static string ReadOnlyHost(HttpContext http, IHostServiceResolver resolver, QmConfig config)
+    {
+        var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+        var host = q.DefaultOnlyHost(resolver, config.DefaultHost);
+        q.ThrowIfInvalid();
+        return host;
     }
 }
