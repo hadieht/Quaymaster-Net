@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Quaymaster.Application.Auth;
 using Quaymaster.Application.Background;
@@ -33,16 +34,12 @@ public sealed partial class MaintenanceMonitor(
     IScheduleStore schedules,
     IWindowStore windows,
     IRunStore runStore,
-    IRunService runs,
-    IUpdateService updates,
-    IImageCleanupService cleanup,
-    IMonitorSettingsService settings,
+    IHostServiceResolver resolver,
     INotificationSink sink,
     IKvStore kv,
     QmConfig config,
     TimeProvider time,
-    ILogger<MaintenanceMonitor> log,
-    IHostServiceResolver resolver) : IMonitorEvaluator, IQMBackgroundTask
+    ILogger<MaintenanceMonitor> log) : IMonitorEvaluator, IQMBackgroundTask
 {
     public const string UpdateCheckKey = "monitor.updates.lastCheck";
 
@@ -82,10 +79,10 @@ public sealed partial class MaintenanceMonitor(
         // Expire approvals for each host
         foreach (var hostName in config.Hosts.Keys)
         {
-            await Guarded($"{hostName}:approvals", () => runs.ExpireApprovalsAsync(hostName, ct));
+            await Guarded($"{hostName}:approvals", () => resolver.GetHostProvider(hostName).GetRequiredService<IRunService>().ExpireApprovalsAsync(hostName, ct));
         }
         await Guarded("schedules", () => FireDueSchedulesAsync(ct));
-        var s = await settings.GetAsync(ct);
+        var s = await resolver.GetHostProvider(config.DefaultHost).GetRequiredService<IMonitorSettingsService>().GetAsync(ct);
         if (!s.Enabled)
         {
             return;
@@ -176,12 +173,13 @@ public sealed partial class MaintenanceMonitor(
                     // Schedules are global config; they run on the default host for backward compatibility
                     // (can be extended later to support per-host schedules)
                     var host = config.DefaultHost;
-                    _ = await runs.CreateAsync(new CreateRunRequest(project, services, WindowId: sc.WindowId), actor, new ScheduledRun(sc.Id, sc.Name, sc.Mode, occurrence, sc.WindowId), ct, host);
+                    _ = await resolver.GetHostProvider(host).GetRequiredService<IRunService>().CreateAsync(new CreateRunRequest(project, services, WindowId: sc.WindowId), actor, new ScheduledRun(sc.Id, sc.Name, sc.Mode, occurrence, sc.WindowId), ct, host);
                 }
 
                 break;
             case "image_check":
                 {
+                    var updates = resolver.GetHostProvider(config.DefaultHost).GetRequiredService<IUpdateService>();
                     var all = await updates.StatusesAsync(true, ct);
                     var avail = all.Where(x => x.State is "update_available" or "update_staged").ToList();
                     await RecordSimpleAsync("image_check", sc, occurrence, $"{avail.Count} update(s) available, {all.Count} image(s) checked", actor, config.DefaultHost, ct);
@@ -195,6 +193,7 @@ public sealed partial class MaintenanceMonitor(
 
             case "cleanup_report":
                 {
+                    var cleanup = resolver.GetHostProvider(config.DefaultHost).GetRequiredService<IImageCleanupService>();
                     var p = await cleanup.PreviewAsync(new CleanupPreviewRequest(null, null, null), actor, ct);
                     sink.Notify(new NotificationEvent(
                         "cleanup.report",
@@ -261,6 +260,7 @@ public sealed partial class MaintenanceMonitor(
         }
 
         await kv.SetAsync(UpdateCheckKey, now.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
+        var updates = resolver.GetHostProvider(config.DefaultHost).GetRequiredService<IUpdateService>();
         var avail = (await updates.StatusesAsync(false, ct)).Where(a => a.State is "update_available" or "update_staged").ToList();
         if (avail.Count > 0)
         {

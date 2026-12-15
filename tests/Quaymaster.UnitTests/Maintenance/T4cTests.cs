@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
@@ -417,10 +418,20 @@ public class MaintenanceMonitorTests
             resolver.GetHosts().Returns(new Dictionary<string, HostConfig> { ["local"] = new HostConfig { Name = "local", Endpoint = "unix:///var/run/docker.sock", Engine = Substitute.For<IDockerEngine>(), SafetyPolicy = new SafetyPolicy(new SafetyOptions(false, [], [], [])) } });
             resolver.DefaultHost.Returns("local");
 
+            // Per-host services resolved through the host provider of the default host.
+            // GetRequiredService<T> is an extension method (calls GetService); NSubstitute can't
+            // intercept it directly, so configure GetService and let the extension do the cast.
+            var provider = Substitute.For<IServiceProvider>();
+            provider.GetService(typeof(IUpdateService)).Returns(Updates);
+            provider.GetService(typeof(IImageCleanupService)).Returns(Cleanup);
+            provider.GetService(typeof(IMonitorSettingsService)).Returns(Settings);
+            provider.GetService(typeof(IRunService)).Returns(Runs);
+            resolver.GetHostProvider("local").Returns(provider);
+
             Kv.GetAsync(default!, default).ReturnsForAnyArgs(Task.FromResult<string?>(null));
             Runs.ExpireApprovalsAsync("local", CancellationToken.None).ReturnsForAnyArgs(Task.FromResult(0));
             var config = T4cConfig.Load(new Dictionary<string, string?> { ["QM_DISK_FLOOR_BYTES"] = diskFloor.ToString(global::System.Globalization.CultureInfo.InvariantCulture) });
-            Monitor = new MaintenanceMonitor(Schedules, Windows, RunStore, Runs, Updates, Cleanup, Settings, Sink, Kv, config, Clock, NullLogger<MaintenanceMonitor>.Instance, resolver);
+            Monitor = new MaintenanceMonitor(Schedules, Windows, RunStore, resolver, Sink, Kv, config, Clock, NullLogger<MaintenanceMonitor>.Instance);
         }
 
         public ScheduleRecord Schedule(string cron, string job = "update", string mode = "auto", string? windowId = null, long? cursor = null) =>
