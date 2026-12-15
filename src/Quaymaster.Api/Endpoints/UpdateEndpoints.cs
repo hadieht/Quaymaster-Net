@@ -1,4 +1,5 @@
 using FluentValidation;
+using Microsoft.Extensions.DependencyInjection;
 using Quaymaster.Api.Http;
 using Quaymaster.Application.Errors;
 using Quaymaster.Application.Abstractions;
@@ -6,6 +7,7 @@ using Quaymaster.Application.Configuration;
 using Quaymaster.Application.Storage;
 using Quaymaster.Application.Updates;
 using Quaymaster.Application.Validation;
+using Quaymaster.Application.Safety;
 using Quaymaster.Domain.Identity;
 
 namespace Quaymaster.Api.Endpoints;
@@ -26,8 +28,10 @@ public static class UpdateEndpoints
         api.MapGet("/updates", async (HttpContext http, IUpdateService updates) => new UpdatesDto(await updates.StatusesAsync(false, http.RequestAborted)));
 
         // Forces a fresh registry lookup (outbound requests, throttled): admin only.
-        admin.MapPost("/updates/check", async (HttpContext http, IUpdateService updates, Quaymaster.Application.Safety.IMutationGateway gateway) =>
+        admin.MapPost("/updates/check", async (HttpContext http, IUpdateService updates, IHostServiceResolver resolver, QmConfig config) =>
         {
+            var host = ReadDefaultOnlyHost(http, resolver, config);
+            var gateway = resolver.GetHostProvider(host).GetRequiredService<IMutationGateway>();
             var images = await updates.StatusesAsync(true, http.RequestAborted);
             await gateway.RecordAsync(
                 new Quaymaster.Application.Safety.AuditScope(http.ActorOf(), "updates.check", "all", null),
@@ -42,10 +46,12 @@ public static class UpdateEndpoints
             new QuarantineListDto([.. (await quarantine.ListAsync(http.RequestAborted)).Select(q =>
                 new QuarantineEntryDto(q.Target, q.Digest, q.RunId, q.Reason, Quaymaster.Domain.Registry.ImageReferences.Iso(q.CreatedAt)))]));
 
-        admin.MapPost("/updates/quarantine/clear", async (HttpContext http, IValidator<QuarantineClearBody> validator, IQuarantineService quarantine, Quaymaster.Application.Safety.IMutationGateway gateway) =>
+        admin.MapPost("/updates/quarantine/clear", async (HttpContext http, IValidator<QuarantineClearBody> validator, IQuarantineService quarantine, IHostServiceResolver resolver, QmConfig config) =>
         {
+            var host = ReadDefaultOnlyHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             var n = await quarantine.ClearAsync(b.Target!, b.Digest, http.RequestAborted);
+            var gateway = resolver.GetHostProvider(host).GetRequiredService<IMutationGateway>();
             await gateway.RecordAsync(
                 new Quaymaster.Application.Safety.AuditScope(http.ActorOf(), "updates.quarantine.clear", b.Target, null),
                 Quaymaster.Domain.Auditing.AuditOutcome.Success,

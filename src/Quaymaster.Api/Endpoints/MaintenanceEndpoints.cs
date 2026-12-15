@@ -1,4 +1,5 @@
 using FluentValidation;
+using Microsoft.Extensions.DependencyInjection;
 using Quaymaster.Api.Http;
 using Quaymaster.Application.Abstractions;
 using Quaymaster.Application.Configuration;
@@ -83,12 +84,13 @@ public static class MaintenanceEndpoints
 
         // ---- dry run ----------------------------------------------------------------------------------------------------------
         // Preflight, validate, check, impact. Stores the plan as a <c>dry_run</c> run; changes and pulls nothing.
-        admin.MapPost("/maintenance/plan", async (HttpContext http, IValidator<PlanBody> validator, IPlanService planner, IHostServiceResolver resolver, QmConfig config) =>
+        admin.MapPost("/maintenance/plan", async (HttpContext http, IValidator<PlanBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
-            q.DefaultOnlyHost(resolver, config.DefaultHost);
+            var host = q.DefaultOnlyHost(resolver, config.DefaultHost);
             q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
+            var planner = resolver.GetHostProvider(host).GetRequiredService<IPlanService>();
             return await planner.DryRunAsync(
                 new PlanRequest(b.Project!, b.Services, ApplyDrift: b.ApplyDrift == true, AllowUnhealthy: b.AllowUnhealthy == true),
                 http.ActorOf(),
@@ -154,13 +156,14 @@ public static class MaintenanceEndpoints
         });
 
         // Config-clone update of a standalone (non-Compose) container; manual only. 202 with the run (+ <c>runId</c>); output streams on /stream/operations/:runId.
-        admin.MapPost("/maintenance/standalone", async (HttpContext http, IValidator<StandaloneBody> validator, IStandaloneService standalone, IHostServiceResolver resolver, QmConfig config) =>
+        admin.MapPost("/maintenance/standalone", async (HttpContext http, IValidator<StandaloneBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
             var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
             var host = q.Host(resolver, config.DefaultHost);
             var runs = resolver.GetServices(host).RunService;
             q.ThrowIfInvalid();
             var b = await StrictJsonBody.ReadAsync(http, validator);
+            var standalone = resolver.GetHostProvider(host).GetRequiredService<IStandaloneService>();
             var runId = await standalone.StartAsync(new StandaloneRequest(b.Container!, b.Confirm), http.ActorOf(), CancellationToken.None, host);
             var run = System.Text.Json.JsonSerializer.SerializeToNode(await runs.GetAsync(host, runId, http.RequestAborted), WebJson)!.AsObject();
             run["runId"] = runId;
