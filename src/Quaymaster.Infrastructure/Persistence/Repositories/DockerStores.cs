@@ -401,14 +401,14 @@ internal sealed class IgnoreStore(IDbContextFactory<AppDbContext> factory) : IIg
     public async Task<IReadOnlyList<IgnoredEntryDto>> ListAsync(string host, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var rows = await db.Database.SqlQuery<IgnoredRow>($"{Select} WHERE host = {host} ORDER BY kind, name, working_dir").ToListAsync(ct);
+        var rows = await db.Database.SqlQueryRaw<IgnoredRow>(Select + " WHERE host = {0} ORDER BY kind, name, working_dir", host).ToListAsync(ct);
         return [.. rows.Select(ToDto)];
     }
 
     public async Task<IgnoredEntryDto?> GetAsync(string host, long id, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var row = await db.Database.SqlQuery<IgnoredRow>($"{Select} WHERE host = {host} AND id = {id}").FirstOrDefaultAsync(ct);
+        var row = await db.Database.SqlQueryRaw<IgnoredRow>(Select + " WHERE host = {0} AND id = {1}", host, id).FirstOrDefaultAsync(ct);
         return row is null ? null : ToDto(row);
     }
 
@@ -418,7 +418,7 @@ internal sealed class IgnoreStore(IDbContextFactory<AppDbContext> factory) : IIg
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await using var db = await factory.CreateDbContextAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR IGNORE INTO ignored_targets (host, kind, name, working_dir, ignored_at, ignored_by) VALUES ({host}, {kind}, {name}, {workingDir}, {now}, {by})", ct);
-        var row = await db.Database.SqlQuery<IgnoredRow>($"{Select} WHERE host = {host} AND kind = {kind} AND name = {name} AND working_dir = {workingDir}").FirstAsync(ct);
+        var row = await db.Database.SqlQueryRaw<IgnoredRow>(Select + " WHERE host = {0} AND kind = {1} AND name = {2} AND working_dir = {3}", host, kind, name, workingDir).FirstAsync(ct);
         return ToDto(row);
     }
 
