@@ -7,6 +7,7 @@ import type { ComposeProjectSummary, CapabilityLevel } from '@/api/types';
 import { CapabilityBadge, ProjectStatus } from '@/components/domain/badges';
 import { REASON_TITLE } from '@/components/domain/ProjectReasons';
 import { ScopeNotice } from '@/components/layout/AppShell';
+import { HostBadge } from '@/components/layout/HostBadge';
 import {
   Button,
   Card,
@@ -99,9 +100,12 @@ export default function ComposePage() {
         title="Compose Projects"
         description="Projects found from running containers and from the configured stack folders."
         actions={
-          <Button icon="refresh" onClick={() => void projects.refetch()}>
-            Refresh
-          </Button>
+          <>
+            <HostBadge />
+            <Button icon="refresh" onClick={() => void projects.refetch()}>
+              Refresh
+            </Button>
+          </>
         }
       />
       <ScopeNotice />

@@ -9,6 +9,7 @@ using Quaymaster.Application.Docker;
 using Quaymaster.Application.Errors;
 using Quaymaster.Application.Stats;
 using Quaymaster.Application.Validation;
+using Quaymaster.Domain.Auditing;
 using Quaymaster.Domain.Identity;
 using Quaymaster.Domain.Stats;
 using Quaymaster.Infrastructure;
@@ -23,13 +24,50 @@ public static partial class DockerEndpoints
         ArgumentNullException.ThrowIfNull(api);
         var admin = api.MapGroup(string.Empty).RequireCapability(Capability.Write);
         var logs = api.MapGroup(string.Empty).RequireCapability(Capability.Logs);
-        MapSystem(api);
+        MapSystem(api, admin);
         MapContainers(api, admin, logs);
         MapCompose(api, admin);
         MapInventory(api);
     }
 
-    private static void MapSystem(RouteGroupBuilder api)
+    /// <summary>How long <c>/system/hosts</c> waits for one host's ping + info before reporting it unreachable.</summary>
+    private static readonly TimeSpan HostProbeTimeout = TimeSpan.FromSeconds(5);
+
+    private static async Task<HostInfoDto> HostInfoAsync(HostConfig host, CancellationToken ct)
+    {
+        JsonNode? info = null;
+        var healthy = true;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(HostProbeTimeout);
+        try
+        {
+            // Check if the host is reachable
+            await host.Engine.PingAsync(timeout.Token);
+            info = await host.Engine.InfoAsync(timeout.Token);
+        }
+#pragma warning disable CA1031 // any failure to reach a host is reported as "unreachable", never as a 500
+        catch (Exception) when (!ct.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            healthy = false;
+        }
+
+        return new HostInfoDto(
+            host.Name,
+            host.Endpoint,
+            healthy ? "ok" : "unreachable",
+            info?.Str("Version") ?? "unknown",
+            info?.Str("ApiVersion") ?? "unknown",
+            info?.Obj("ContainersRunning")?.GetValue<int>(),
+            info?.Obj("Containers")?.GetValue<int>(),
+            info?.Obj("Images")?.GetValue<int>(),
+            info?.Obj("NCPU")?.GetValue<int>(),
+            info?.Obj("MemTotal")?.GetValue<long>(),
+            host.SelfContainerId,
+            host.SelfProject);
+    }
+
+    private static void MapSystem(RouteGroupBuilder api, RouteGroupBuilder admin)
     {
         api.MapGet("/system/mode", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
         {
@@ -63,41 +101,24 @@ public static partial class DockerEndpoints
             return await services.System.HostAsync(http.RequestAborted);
         });
 
-        api.MapGet("/system/hosts", (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
+        api.MapGet("/system/hosts", async (HttpContext http, IHostServiceResolver resolver) =>
         {
             var hosts = new List<HostInfoDto>();
-            foreach (var (name, host) in resolver.GetHosts())
+            foreach (var host in resolver.GetHosts().Values)
             {
-                var hostConfig = resolver.GetHost(name);
-                var healthy = true;
-                JsonNode? info = null;
-                try
-                {
-                    // Check if the host is reachable
-                    hostConfig.Engine.PingAsync(http.RequestAborted).GetAwaiter().GetResult();
-                    info = hostConfig.Engine.InfoAsync(http.RequestAborted).GetAwaiter().GetResult();
-                }
-                catch
-                {
-                    healthy = false;
-                }
-
-                hosts.Add(new HostInfoDto(
-                    name,
-                    hostConfig.Endpoint,
-                    healthy ? "ok" : "unreachable",
-                    info?.Str("Version") ?? "unknown",
-                    info?.Str("ApiVersion") ?? "unknown",
-                    info?.Obj("ContainersRunning")?.GetValue<int>(),
-                    info?.Obj("Containers")?.GetValue<int>(),
-                    info?.Obj("Images")?.GetValue<int>(),
-                    info?.Obj("NCPU")?.GetValue<int>(),
-                    info?.Obj("MemTotal")?.GetValue<long>(),
-                    hostConfig.SelfContainerId,
-                    hostConfig.SelfProject
-                ));
+                hosts.Add(await HostInfoAsync(host, http.RequestAborted));
             }
-            return new { hosts, @default = config.DefaultHost };
+            return new { hosts, @default = resolver.DefaultHost };
+        });
+
+        // Registers a Docker host at runtime (persisted in host_configs, usable immediately). Admin only.
+        admin.MapPost("/system/hosts", async (HttpContext http, IValidator<RegisterHostRequest> validator, IHostServiceResolver resolver, IAuditLog audit) =>
+        {
+            var me = http.RequireAuth();
+            var body = await StrictJsonBody.ReadAsync(http, validator);
+            var host = await resolver.AddHostAsync(body.ToRegistration(), http.RequestAborted);
+            await audit.RecordAsync(new AuditRecord(me.User.Username, "host.register", AuditOutcome.Success, http.ClientIp(), host.Name, new { endpoint = host.Endpoint }), CancellationToken.None);
+            return Results.Json(await HostInfoAsync(host, http.RequestAborted), statusCode: StatusCodes.Status201Created);
         });
 
         api.MapGet("/system/df", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>

@@ -1,5 +1,4 @@
-import { api } from './client';
-import { API_BASE } from './client';
+import { api, buildUrl } from './client';
 
 export type StreamStatus = 'connecting' | 'live' | 'reconnecting' | 'closed';
 
@@ -14,11 +13,12 @@ export interface StreamOptions {
 const MIN_DELAY = 1000;
 const MAX_DELAY = 30_000;
 
+/**
+ * The EventSource URL of a stream. Built by the same `buildUrl` as every other request, so streams target the
+ * selected Docker host (`?host=`) exactly like the REST calls that list what they stream.
+ */
 export function streamUrl(path: string, query?: Record<string, string | number | undefined>): string {
-  const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined) qs.set(k, String(v));
-  const s = qs.toString();
-  return `${API_BASE}/stream${path}${s ? `?${s}` : ''}`;
+  return buildUrl(`/stream${path}`, query);
 }
 
 /**

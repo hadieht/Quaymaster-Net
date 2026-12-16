@@ -5,7 +5,7 @@ import {
   useQueryClient,
   type QueryKey,
 } from '@tanstack/react-query';
-import { api, describeError } from './client';
+import { api, describeError, getActiveHost } from './client';
 import { useToast } from '@/components/ui/Toast';
 import type {
   AuditEntry,
@@ -24,6 +24,8 @@ import type {
   DockerInfoLite,
   HealthInfo,
   HostMetrics,
+  HostRegistrationRequest,
+  HostsResponse,
   ImageSummary,
   ImageUpdateStatus,
   LogLineDto,
@@ -53,7 +55,7 @@ import type {
 const SECOND = 1000;
 
 /** Read queries. Lists refresh in the background so the UI stays current even without SSE. */
-export const q = {
+const hostScoped = {
   mode: () => ({
     queryKey: ['mode'],
     queryFn: () => api.get<ModeInfo>('/system/mode'),
@@ -257,6 +259,36 @@ export const q = {
   }),
 };
 
+/** Cache-key segment for the active Docker host, so data of different hosts never mixes. */
+export function hostKey(): string {
+  return `host:${getActiveHost() ?? ''}`;
+}
+
+type QueryFactories = typeof hostScoped;
+
+/**
+ * Every query (except the host list itself) targets the active host: the API client adds `?host=`
+ * and the host is appended to the query key. Appending (not prepending) keeps prefix invalidation
+ * like `invalidateQueries({ queryKey: ['containers'] })` working for all hosts.
+ */
+export const q = {
+  ...(Object.fromEntries(
+    Object.entries(hostScoped).map(([name, factory]) => [
+      name,
+      (...args: unknown[]) => {
+        const opts = (factory as (...a: unknown[]) => { queryKey: readonly unknown[] })(...args);
+        return { ...opts, queryKey: [...opts.queryKey, hostKey()] };
+      },
+    ]),
+  ) as QueryFactories),
+  /** All configured Docker hosts with reachability; not host-scoped. */
+  hosts: () => ({
+    queryKey: ['hosts'],
+    queryFn: () => api.get<HostsResponse>('/system/hosts'),
+    refetchInterval: 30 * SECOND,
+  }),
+};
+
 export function useApiQuery<T>(opts: {
   queryKey: QueryKey;
   queryFn: () => Promise<T>;
@@ -315,6 +347,23 @@ export function useAction<V, R = unknown>(
     },
     onError: (e) => {
       if (!opts.quietError) toast.error('Action failed', describeError(e));
+    },
+  });
+}
+
+/**
+ * Registers a Docker host (`POST /system/hosts`). Errors are not toasted: the Add Host dialog shows
+ * them inline. On success the host list is refetched *before* the mutation resolves, so a caller can
+ * select the new host right away without the host context resetting it to the default (unknown name).
+ */
+export function useAddHost() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: (req: HostRegistrationRequest) => api.post<unknown>('/system/hosts', req),
+    onSuccess: async (_r, req) => {
+      await qc.invalidateQueries({ queryKey: ['hosts'] });
+      toast.success('Host added', req.name);
     },
   });
 }

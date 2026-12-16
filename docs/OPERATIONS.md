@@ -85,7 +85,8 @@ log in again if needed and review Settings. A restore procedure of this shape wa
 restored database started, reported `setupRequired: false` and the old admin could log in.
 
 If the restored database is from a **newer** Quaymaster build than the one running, the server refuses to start
-("Database schema (...) is newer than this build supports"); use the newer build.
+("Database schema is newer than this build ..."); use the newer build, or see
+[Rolling back to an older build](#rolling-back-to-an-older-build).
 
 ## Upgrading
 
@@ -106,9 +107,53 @@ rejected, a removed variable stops the server with a message that names it. Nati
 Do not upgrade while a maintenance run is active: check Maintenance → History and let it finish. Stopping Quaymaster during
 a run is handled (see below) but leaves the run `interrupted`.
 
-**Downgrade:** stop the container, restore the pre-upgrade backup and start the previous build.
+**Downgrade:** stop the container, restore the pre-upgrade backup and start the previous build (details below).
 
 Quaymaster never updates itself and refuses to act on its own container, so this procedure is always manual.
+
+## Rolling back to an older build
+
+Migrations are forward-only, so **an image-only rollback does not work**: the older build finds migrations it does not
+know in the database and refuses to start. Builds from this change on log (critical) and fail with a message that names
+the unknown migrations and the backup to restore, for example
+
+```text
+Database schema is newer than this build: 1 migration(s) applied by a newer Quaymaster are unknown here
+(20270101000000_Example; this build's newest is 20261216170000_IgnoredTargetsPerHost). Refusing to start ...
+The matching backup exists: /var/lib/quaymaster-net/backup-pre-20270101000000_Example.db. ...
+```
+
+Older builds say only `Database schema (<migration>) is newer than this build supports. Refusing to start; upgrade
+Quaymaster or restore a backup.`; `<migration>` there is the newest unknown one, and the backup to restore is the
+`backup-pre-<oldest unknown migration>.db` (list them with `ls backup-pre-*.db`; the oldest one newer than the build's
+own migrations).
+
+The database must go back together with the image. The matching database is the `backup-pre-<first unknown
+migration>.db` the newer build wrote into the data directory right before it migrated (the message names it and says
+whether it exists). Runbook (container mode; run from the compose directory):
+
+```bash
+export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
+docker compose stop
+docker run --rm --user 0 -v quaymaster-net_qmdata:/data alpine sh -c '
+  ls -l /data/backup-pre-*.db &&
+  mkdir -p /data/before-rollback && cp -a /data/quaymaster.db* /data/before-rollback/ &&
+  rm -f /data/quaymaster.db-wal /data/quaymaster.db-shm &&
+  cp /data/backup-pre-<first unknown migration>.db /data/quaymaster.db &&
+  chown 10001:10001 /data/quaymaster.db && chmod 600 /data/quaymaster.db'
+# point the compose file / image tag at the older build, then:
+docker compose up -d
+curl -fsS http://127.0.0.1:8787/healthz                       # {"status":"ok"}
+```
+
+Native mode: stop the service, copy `backup-pre-<first unknown migration>.db` over `quaymaster.db`, delete
+`quaymaster.db-wal`/`-shm`, `chown quaymaster:quaymaster`, `chmod 600`, install the older publish output, start.
+
+- Everything recorded after that backup (audit entries, events, runs, hosts registered on the newer build) is lost. If you
+  need it, stay on (or go back to) the newer build instead; `before-rollback/` keeps the newer database for that.
+- If the message says the matching backup was not found (for example it was pruned, or the newer build was reached by
+  skipping versions), restore a backup taken while the older build was running ([Restore](#restore)).
+- Keep the same `QM_SECRET_KEY`.
 
 ## Recovery after a failed or interrupted update
 

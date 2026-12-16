@@ -26,6 +26,7 @@ import {
 } from '@/components/ui';
 import { bytes, dateTime, duration } from '@/lib/format';
 import { useAuth, useGate, useMode } from '@/state/auth';
+import { useHostName } from '@/state/hostContext';
 import { PolicyForm } from './maintenance/Policies';
 import { IgnoredPanel } from './settings/Ignored';
 import { NotificationsPanel } from './settings/Notifications';
@@ -163,7 +164,7 @@ function Registries() {
     <Card>
       <CardHeader
         title="Registry logins"
-        description="Used to check and pull images from private registries. Passwords are stored encrypted and never shown."
+        description="Used to check and pull images from private registries. Shared by every Docker host. Passwords are stored encrypted and never shown."
         actions={
           <Button
             size="sm"
@@ -318,7 +319,13 @@ function DefaultPolicy() {
   );
 }
 
+/** Re-mounted per host so an unsaved edit for one host never carries over to another. */
 function Thresholds() {
+  const { host } = useHostName();
+  return <ThresholdsForm key={host ?? ''} host={host} />;
+}
+
+function ThresholdsForm({ host }: { host: string | null }) {
   const gate = useGate();
   const monitors = useQuery(q.monitors());
   const [f, setF] = useState<MonitorSettings | null>(null);
@@ -346,7 +353,7 @@ function Thresholds() {
   return (
     <Card>
       <CardHeader
-        title="Alert thresholds"
+        title={host ? `Alert thresholds · ${host}` : 'Alert thresholds'}
         description="When Quaymaster raises notifications about the host and containers."
       />
       <CardBody>

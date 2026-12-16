@@ -50,6 +50,10 @@ Image layout (from the `Dockerfile`):
 - **Stopping.** If a maintenance run may be active, give the container a stop grace period at least as long as your longest
   health timeout. Docker's default 10 s `SIGKILL` can cut a run short; the run is then marked `interrupted` at the next
   start (see [OPERATIONS.md](OPERATIONS.md#recovery-after-a-failed-or-interrupted-update)).
+- **Rollback needs the database too.** Schema migrations are forward-only: going back to an older image alone fails at
+  start-up ("Database schema is newer than this build"). Restore the `backup-pre-<migration>.db` the newer build took
+  before migrating together with the older image
+  ([OPERATIONS.md](OPERATIONS.md#rolling-back-to-an-older-build)).
 - **Fixture / smoke runs.** The development fixture registry is `127.0.0.1:5055` on the host; to exercise the update flow
   from a container use `--network host` or point `QM_REGISTRY_INSECURE` at a reachable registry.
 

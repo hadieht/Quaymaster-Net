@@ -4,6 +4,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { Button, EmptyState, LoadingState } from '@/components/ui';
 import { BootScreen, LoginPage, SetupPage } from '@/pages/Auth';
+import { HostProvider } from '@/state/hostContext';
 import { LiveProvider } from '@/state/live';
 import { useAuth } from '@/state/auth';
 
@@ -42,26 +43,28 @@ export default function App() {
   if (phase === 'login') return <LoginPage />;
 
   return (
-    <LiveProvider>
-      <ErrorBoundary level="root">
-        <Suspense fallback={<LoadingState />}>
-          <Routes>
-            <Route element={<AppShell />}>
-              <Route index element={<Dashboard />} />
-              <Route path="containers" element={<Containers />} />
-              <Route path="containers/:ref" element={<ContainerDetail />} />
-              <Route path="compose" element={<ComposePage />} />
-              <Route path="compose/:name" element={<ComposeDetail />} />
-              <Route path="images" element={<Images />} />
-              <Route path="maintenance/*" element={<Maintenance />} />
-              <Route path="storage" element={<Storage />} />
-              <Route path="logs" element={<LogsEvents />} />
-              <Route path="settings" element={<Settings />} />
-              <Route path="*" element={<NotFound />} />
-            </Route>
-          </Routes>
-        </Suspense>
-      </ErrorBoundary>
-    </LiveProvider>
+    <HostProvider>
+      <LiveProvider>
+        <ErrorBoundary level="root">
+          <Suspense fallback={<LoadingState />}>
+            <Routes>
+              <Route element={<AppShell />}>
+                <Route index element={<Dashboard />} />
+                <Route path="containers" element={<Containers />} />
+                <Route path="containers/:ref" element={<ContainerDetail />} />
+                <Route path="compose" element={<ComposePage />} />
+                <Route path="compose/:name" element={<ComposeDetail />} />
+                <Route path="images" element={<Images />} />
+                <Route path="maintenance/*" element={<Maintenance />} />
+                <Route path="storage" element={<Storage />} />
+                <Route path="logs" element={<LogsEvents />} />
+                <Route path="settings" element={<Settings />} />
+                <Route path="*" element={<NotFound />} />
+              </Route>
+            </Routes>
+          </Suspense>
+        </ErrorBoundary>
+      </LiveProvider>
+    </HostProvider>
   );
 }

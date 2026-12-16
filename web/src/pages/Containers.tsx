@@ -5,6 +5,8 @@ import { q } from '@/api/hooks';
 import type { ContainerSummary } from '@/api/types';
 import { ContainerStatus, HealthBadge } from '@/components/domain/badges';
 import { ScopeNotice } from '@/components/layout/AppShell';
+import { HostBadge } from '@/components/layout/HostBadge';
+import { useHostName } from '@/state/hostContext';
 import {
   Badge,
   Button,
@@ -39,6 +41,8 @@ export default function Containers() {
   const project = params.get('project') ?? '';
   const { latest } = useLive();
   const list = useQuery(q.containers());
+  const { host: hostName, defaultHost } = useHostName();
+  const shownHost = hostName ?? defaultHost;
 
   const set = (k: string, v: string) =>
     setParams(
@@ -161,15 +165,18 @@ export default function Containers() {
     <>
       <PageHeader
         title="Containers"
-        description="Every container on this Docker host. Select one to see logs, resources and configuration."
+        description={`Every container on ${shownHost ? `Docker host ${shownHost}` : 'this Docker host'}. Select one to see logs, resources and configuration.`}
         actions={
-          <Button
-            icon="refresh"
-            onClick={() => void list.refetch()}
-            loading={list.isFetching && !list.isLoading}
-          >
-            Refresh
-          </Button>
+          <>
+            <HostBadge />
+            <Button
+              icon="refresh"
+              onClick={() => void list.refetch()}
+              loading={list.isFetching && !list.isLoading}
+            >
+              Refresh
+            </Button>
+          </>
         }
       />
       <ScopeNotice />
@@ -240,7 +247,7 @@ export default function Containers() {
               title: all.length === 0 ? 'No containers' : 'No container matches the filters',
               text:
                 all.length === 0
-                  ? 'There are no containers on this Docker host.'
+                  ? `There are no containers on ${shownHost ?? 'this Docker host'}.`
                   : 'Try a different search or clear the filters.',
             }}
           />

@@ -152,6 +152,29 @@ public sealed class EventsAuditMonitorsIgnoredTests : IDisposable
     }
 
     [Fact]
+    public async Task Monitor_Settings_Are_Stored_Per_Host()
+    {
+        var h = await HarnessAsync();
+        // Nothing listens on port 1: the host registers fine and is only needed for its own monitor settings.
+        (await h.Admin.PostAsync("/system/hosts", new { name = "remote1", endpoint = "tcp://127.0.0.1:1" })).Status.Should().Be(201);
+
+        var local = JsonNode.Parse((await h.Viewer.GetAsync("/monitors/settings?host=local")).Body)!.AsObject();
+        var before = local["cpuPercentAbove"]!.GetValue<double>();
+        before.Should().NotBe(42);
+
+        var node = local.DeepClone().AsObject();
+        node["cpuPercentAbove"] = 42;
+        var put = await h.Admin.SendAsync(HttpMethod.Put, "/monitors/settings?host=remote1", rawBody: node.ToJsonString());
+        put.Status.Should().Be(200, put.Body);
+
+        (await h.Viewer.GetAsync("/monitors/settings?host=remote1")).Json.GetProperty("cpuPercentAbove").GetDouble().Should().Be(42);
+        (await h.Viewer.GetAsync("/monitors/settings?host=local")).Json.GetProperty("cpuPercentAbove").GetDouble()
+            .Should().Be(before, "a PUT through host B leaves host A's thresholds unchanged");
+        (await h.Viewer.GetAsync("/monitors/settings")).Json.GetProperty("cpuPercentAbove").GetDouble()
+            .Should().Be(before, "no ?host= means the default host");
+    }
+
+    [Fact]
     public async Task Ignored_List_Is_Admin_Only_And_Needs_Name_Confirmation()
     {
         var h = await HarnessAsync();

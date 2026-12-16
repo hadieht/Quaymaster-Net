@@ -30,7 +30,7 @@ internal sealed partial class DockerStartupService(
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         var interrupted = 0;
-        foreach (var hostName in config.Hosts.Keys)
+        foreach (var hostName in resolver.GetHosts().Keys)
         {
             interrupted += await operations.RecoverAsync(hostName, cancellationToken);
         }
@@ -39,7 +39,7 @@ internal sealed partial class DockerStartupService(
             Log.Interrupted(log, interrupted);
         }
 
-        foreach (var hostName in config.Hosts.Keys)
+        foreach (var hostName in resolver.GetHosts().Keys)
         {
             var runRecovery = resolver.GetServices(hostName).RunRecovery;
             var runsInterrupted = await runRecovery.RecoverAsync(hostName, cancellationToken);
@@ -55,7 +55,7 @@ internal sealed partial class DockerStartupService(
         if (!config.DisableBackground)
         {
             // Run bootstrap for each host
-            foreach (var hostName in config.Hosts.Keys)
+            foreach (var hostName in resolver.GetHosts().Keys)
             {
                 var hostConfig = resolver.GetHost(hostName);
                 _ = Task.Run(async () =>
