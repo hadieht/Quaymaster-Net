@@ -72,7 +72,7 @@ public sealed record HostSafetyOverrides(
             ManagedScope is { } managed && HostSafetyRules.NarrowsScope(managed, global.ManagedScope) ? managed : global.ManagedScope,
             VisibleScope is { } visible && HostSafetyRules.NarrowsScope(visible, global.VisibleScope) ? visible : global.VisibleScope,
             HostSafetyRules.Union(global.ProtectedNames, ProtectedNames),
-            SelfContainer ?? global.SelfContainer);
+            SelfContainer);
     }
 
     /// <summary>Every member that would loosen the global safety settings; empty when the overrides only tighten them.</summary>
@@ -113,7 +113,7 @@ public sealed record HostSafetyOverrides(
             effective.ManagedScope.SequenceEqual(global.ManagedScope, StringComparer.Ordinal) ? null : effective.ManagedScope,
             effective.VisibleScope.SequenceEqual(global.VisibleScope, StringComparer.Ordinal) ? null : effective.VisibleScope,
             effective.ProtectedNames.SequenceEqual(global.ProtectedNames, StringComparer.Ordinal) ? null : effective.ProtectedNames,
-            string.Equals(effective.SelfContainer, global.SelfContainer, StringComparison.Ordinal) ? null : effective.SelfContainer);
+            effective.SelfContainer is { } sc && !string.Equals(sc, global.SelfContainer, StringComparison.Ordinal) ? sc : null);
     }
 }
 
