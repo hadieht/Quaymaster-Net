@@ -101,14 +101,14 @@ public static partial class DockerEndpoints
             return await services.System.HostAsync(http.RequestAborted);
         });
 
-        api.MapGet("/system/hosts", async (HttpContext http, IHostServiceResolver resolver, QmConfig config) =>
+        api.MapGet("/system/hosts", async (HttpContext http, IHostServiceResolver resolver) =>
         {
             var hosts = new List<HostInfoDto>();
             foreach (var host in resolver.GetHosts().Values)
             {
                 hosts.Add(await HostInfoAsync(host, http.RequestAborted));
             }
-            return new { hosts, @default = config.DefaultHost };
+            return new { hosts, @default = resolver.DefaultHost };
         });
 
         // Registers a Docker host at runtime (persisted in host_configs, usable immediately). Admin only.

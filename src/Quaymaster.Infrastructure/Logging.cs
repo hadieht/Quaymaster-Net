@@ -25,4 +25,7 @@ internal static partial class Log
 
     [LoggerMessage(EventId = 7, Level = LogLevel.Information, Message = "Applied {Count} database migration(s), latest {Latest}")]
     public static partial void MigrationsApplied(ILogger logger, int count, string latest);
+
+    [LoggerMessage(EventId = 8, Level = LogLevel.Critical, Message = "{Message}")]
+    public static partial void DatabaseSchemaNewer(ILogger logger, string message);
 }

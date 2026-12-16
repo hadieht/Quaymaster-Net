@@ -45,7 +45,11 @@ function parseList(raw: string): string[] | undefined {
   return items.length ? items : undefined;
 }
 
-type ReadOnlyChoice = 'inherit' | 'on' | 'off';
+/**
+ * A host can only make read-only stricter: the server rejects turning it off when QM_READ_ONLY is on
+ * (global safety is a hard ceiling), so the form never offers "off".
+ */
+type ReadOnlyChoice = 'inherit' | 'on';
 
 interface FormState {
   name: string;
@@ -62,7 +66,7 @@ function toForm(initial?: HostRegistrationRequest): FormState {
   return {
     name: initial?.name ?? '',
     endpoint: initial?.endpoint ?? '',
-    readOnly: s?.readOnly === undefined ? 'inherit' : s.readOnly ? 'on' : 'off',
+    readOnly: s?.readOnly === true ? 'on' : 'inherit',
     managedScope: s?.managedScope?.join(', ') ?? '',
     visibleScope: s?.visibleScope?.join(', ') ?? '',
     protectedNames: s?.protectedNames?.join(', ') ?? '',
@@ -73,7 +77,7 @@ function toForm(initial?: HostRegistrationRequest): FormState {
 /** Builds the request body; overrides that were left empty are omitted so the host inherits them. */
 function toRequest(f: FormState): HostRegistrationRequest {
   const overrides: HostSafetyOverrides = {};
-  if (f.readOnly !== 'inherit') overrides.readOnly = f.readOnly === 'on';
+  if (f.readOnly === 'on') overrides.readOnly = true;
   const managed = parseList(f.managedScope);
   if (managed) overrides.managedScope = managed;
   const visible = parseList(f.visibleScope);
@@ -98,6 +102,15 @@ function describeSubmitError(e: unknown, name: string): string {
     if (e.code === 'forbidden' || e.code === 'csrf' || e.code === 'origin')
       return `You are not allowed to add hosts (${e.message}).`;
     if (e.code === 'read_only') return `This instance is read-only: ${e.message}`;
+    // e.g. a safety override that would loosen the global settings: say which field and why.
+    if (e.code === 'validation' && Array.isArray(e.details) && e.details.length) {
+      const issues = (e.details as { path?: unknown; message?: unknown }[])
+        .filter((d) => typeof d?.message === 'string')
+        .map((d) =>
+          typeof d.path === 'string' && d.path ? `${d.path}: ${String(d.message)}` : String(d.message),
+        );
+      if (issues.length) return issues.join(' ');
+    }
   }
   return describeError(e);
 }
@@ -233,7 +246,11 @@ export function HostDialog({
           </button>
           {advanced ? (
             <div id={`${formId}-adv`} className="space-y-3 border-t border-border px-3 py-3">
-              <p className="text-xs text-muted">Leave a field empty to inherit the global setting.</p>
+              <p className="text-xs text-muted">
+                Leave a field empty to inherit the global setting. Overrides can only tighten the global
+                settings: read-only can be turned on, scopes can be narrowed within the global patterns and
+                protected names can be extended.
+              </p>
               <Field label="Read-only">
                 <Select
                   value={form.readOnly}
@@ -241,12 +258,11 @@ export function HostDialog({
                 >
                   <option value="inherit">Inherit global setting</option>
                   <option value="on">On: no changes on this host</option>
-                  <option value="off">Off: changes allowed</option>
                 </Select>
               </Field>
               <Field
                 label="Managed scope"
-                hint="Names or patterns that may be changed, comma or line separated."
+                hint="Names or patterns that may be changed, comma or line separated; must lie within the global managed scope."
               >
                 <Textarea
                   value={form.managedScope}
@@ -263,7 +279,10 @@ export function HostDialog({
                   className="font-mono"
                 />
               </Field>
-              <Field label="Protected names" hint="Resources that can never be stopped or removed.">
+              <Field
+                label="Protected names"
+                hint="Never stopped or removed. Must keep every global protected name; add more for this host."
+              >
                 <Textarea
                   value={form.protectedNames}
                   onChange={(e) => set('protectedNames', e.target.value)}

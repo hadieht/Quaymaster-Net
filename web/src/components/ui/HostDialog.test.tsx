@@ -70,6 +70,27 @@ describe('HostDialog', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
+  it('never offers turning read-only off (a host can only tighten global safety)', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    // Even a prefilled readOnly:false (e.g. a future edit flow) is not sent back as a loosening.
+    render(
+      <HostDialog
+        open
+        onClose={() => undefined}
+        onSubmit={onSubmit}
+        initial={{ name: 'h1', endpoint: 'tcp://10.0.0.5:2375', safetyOverrides: { readOnly: false } }}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Advanced: safety overrides/ }));
+    const select = screen.getByLabelText(/^Read-only/) as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['inherit', 'on']);
+    expect(select.value).toBe('inherit');
+    fireEvent.click(screen.getByRole('button', { name: 'Add host' }));
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({ name: 'h1', endpoint: 'tcp://10.0.0.5:2375' }),
+    );
+  });
+
   it('omits safetyOverrides entirely when nothing is overridden', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     render(<HostDialog open onClose={() => undefined} onSubmit={onSubmit} />);
@@ -104,6 +125,26 @@ describe('HostDialog', () => {
     expect(await screen.findByText(/Endpoint is not reachable/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Add host' }));
     expect(await screen.findByText(/not allowed to add hosts/)).toBeInTheDocument();
+  });
+
+  it('names the field and reason when the server rejects a loosening safety override', async () => {
+    const onSubmit = vi.fn().mockRejectedValue(
+      new ApiError(400, 'validation', 'Invalid request', [
+        {
+          path: 'safetyOverrides.protectedNames',
+          message: 'Must keep every QM_PROTECTED entry; missing: db',
+        },
+      ]),
+    );
+    render(<HostDialog open onClose={() => undefined} onSubmit={onSubmit} />);
+    fill(/^Name/, 'h1');
+    fill(/^Endpoint/, 'tcp://h1:2375');
+    fireEvent.click(screen.getByRole('button', { name: 'Add host' }));
+    expect(
+      await screen.findByText(
+        /safetyOverrides\.protectedNames: Must keep every QM_PROTECTED entry; missing: db/,
+      ),
+    ).toBeInTheDocument();
   });
 
   it('shows a loading state while the request is in flight', async () => {

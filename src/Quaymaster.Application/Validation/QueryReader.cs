@@ -14,27 +14,29 @@ public sealed class QueryReader(Func<string, string?> get)
     private readonly List<ValidationIssue> _issues = [];
 
     /// <summary>
-    /// Reads and validates the <c>host</c> query parameter against configured hosts.
-    /// Returns the validated host name, or <paramref name="defaultHost"/> if not provided.
-    /// Throws <see cref="AppException"/> with 400 status if the provided host is not configured.
+    /// Reads and validates the <c>host</c> query parameter against the registered hosts.
+    /// Returns the canonical name of the requested host, or of <paramref name="defaultHost"/> when none is given.
+    /// Throws <c>400</c> for an unknown <c>?host=</c> and <c>404</c> when the default host is not registered, so a
+    /// missing default never surfaces as a 500 on every request.
     /// </summary>
     public string Host(IHostServiceResolver resolver, string defaultHost)
     {
+        ArgumentNullException.ThrowIfNull(resolver);
         var raw = get("host");
+        var hosts = resolver.GetHosts();
         if (raw is null)
         {
-            return defaultHost;
+            return Find(hosts, defaultHost) ?? throw new AppException(
+                404,
+                ErrorCode.NotFound,
+                $"The default host \"{defaultHost}\" is not registered; pass ?host= with one of: {string.Join(", ", hosts.Keys)}");
         }
 
-        var hosts = resolver.GetHosts();
-        var configuredHost = hosts.Keys.FirstOrDefault(name => string.Equals(name, raw, StringComparison.OrdinalIgnoreCase));
-        if (configuredHost is null)
-        {
-            throw AppException.BadRequest($"Unknown host: {raw}");
-        }
-
-        return configuredHost;
+        return Find(hosts, raw) ?? throw AppException.BadRequest($"Unknown host: {raw}");
     }
+
+    private static string? Find(IReadOnlyDictionary<string, HostConfig> hosts, string name) =>
+        hosts.ContainsKey(name) ? name : hosts.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
 
     public string DefaultOnlyHost(IHostServiceResolver resolver, string defaultHost)
     {

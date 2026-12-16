@@ -1,5 +1,6 @@
 using FluentValidation;
 using Quaymaster.Application.Abstractions;
+using Quaymaster.Application.Configuration;
 
 namespace Quaymaster.Application.Validation;
 
@@ -11,7 +12,7 @@ public sealed record RegisterHostRequest(string? Name, string? Endpoint, HostSaf
         Name ?? throw new InvalidOperationException("validated: name"),
         Endpoint ?? throw new InvalidOperationException("validated: endpoint"),
         SafetyOverrides is { } s
-            ? new HostSafetyOverrides(s.ReadOnly, s.ManagedScope, s.VisibleScope, s.ProtectedNames, s.SelfContainer)
+            ? RegisterHostRequestValidator.ToOverrides(s)
             : HostSafetyOverrides.None);
 }
 
@@ -28,8 +29,13 @@ public sealed class RegisterHostRequestValidator : AbstractValidator<RegisterHos
     private const int MaxListItems = 100;
     private const int MaxItemLength = 255;
 
-    public RegisterHostRequestValidator()
+    /// <param name="global">
+    /// The instance's global settings: a host's safety overrides may only tighten <c>QM_READ_ONLY</c>,
+    /// <c>QM_MANAGED_SCOPE</c>, <c>QM_VISIBLE_SCOPE</c> and <c>QM_PROTECTED</c>, never loosen them.
+    /// </param>
+    public RegisterHostRequestValidator(QmConfig global)
     {
+        ArgumentNullException.ThrowIfNull(global);
         RuleFor(x => x.Name).Cascade(CascadeMode.Stop)
             .NotNull().WithMessage("Required")
             .Must(HostRules.IsValidName).WithMessage($"Host name must be 1-{HostRules.MaxNameLength} characters: letters, digits, hyphen, underscore")
@@ -46,7 +52,21 @@ public sealed class RegisterHostRequestValidator : AbstractValidator<RegisterHos
             .WithMessage($"String must contain 1-{MaxItemLength} non-whitespace character(s)")
             .OverridePropertyName("safetyOverrides.selfContainer")
             .When(x => x.SafetyOverrides is not null);
+
+        // Global safety is a hard ceiling (checked only once the lists themselves are well-formed).
+        RuleFor(x => x.SafetyOverrides!)
+            .Custom((s, context) =>
+            {
+                foreach (var loosening in ToOverrides(s).Loosenings(global))
+                {
+                    context.AddFailure($"safetyOverrides.{loosening.Field}", loosening.Message);
+                }
+            })
+            .When(x => x.SafetyOverrides is { } s && ValidList(s.ManagedScope) && ValidList(s.VisibleScope) && ValidList(s.ProtectedNames));
     }
+
+    internal static HostSafetyOverrides ToOverrides(HostSafetyOverridesRequest s) =>
+        new(s.ReadOnly, s.ManagedScope, s.VisibleScope, s.ProtectedNames, s.SelfContainer);
 
     private static readonly string ListMessage = $"Expected at most {MaxListItems} non-empty strings of at most {MaxItemLength} character(s)";
 

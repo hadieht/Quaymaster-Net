@@ -129,17 +129,32 @@ public static class DockerDependencyInjection
             var seed = config.Hosts
                 .Select(h => new StoredHost(h.Key, h.Value, HostSafetyOverrides.Diff(config.HostSafety[h.Key], config), now))
                 .ToList();
-            var stored = store.LoadOrSeed(seed);
+            var stored = store.LoadAndEnsure(seed);
+            var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Quaymaster.Hosts");
+
+            // The database is the source of truth for the host list. LoadAndEnsure adds every QM_HOSTS host that is not
+            // stored yet, so the configured default (QM_DEFAULT_HOST / first QM_HOSTS entry) is always registered and
+            // QmConfig.DefaultHost and QmContext.DefaultHost name the same host (canonical stored spelling here).
+            var defaultMatch = stored.FirstOrDefault(h => string.Equals(h.Name, config.DefaultHost, StringComparison.OrdinalIgnoreCase));
+            if (defaultMatch is null && stored.Count > 0)
+            {
+                HostLog.ConfiguredDefaultNotStored(log, config.DefaultHost, stored[0].Name);
+            }
 
             var context = new QmContext
             {
                 Config = config,
-                DefaultHost = stored.Any(h => string.Equals(h.Name, config.DefaultHost, StringComparison.OrdinalIgnoreCase)) || stored.Count == 0
-                    ? config.DefaultHost
-                    : stored[0].Name,
+                DefaultHost = defaultMatch?.Name ?? (stored.Count > 0 ? stored[0].Name : config.DefaultHost),
             };
             foreach (var host in stored)
             {
+                // Rows stored before the "overrides only tighten" rule may loosen the global settings: Resolve ignores
+                // those members (fail closed); say so once at startup.
+                foreach (var loosening in host.Safety.Loosenings(config))
+                {
+                    HostLog.LooseningOverrideIgnored(log, host.Name, loosening.Field, loosening.Message);
+                }
+
                 var built = BuildHost(host.Name, host.Endpoint, host.Safety.Resolve(config), config, sp);
                 context.TryAdd(built.Config, built.Services, built.Provider);
             }
@@ -498,11 +513,11 @@ public sealed class HostServiceResolver : IHostServiceResolver
         _build = build;
     }
 
-    public HostConfig GetHost(string name) => _context.Hosts[name];
+    public HostConfig GetHost(string name) => Lookup(_context.Hosts, name);
 
-    public HostServices GetServices(string name) => _context.HostServices[name];
+    public HostServices GetServices(string name) => Lookup(_context.HostServices, name);
 
-    public IServiceProvider GetHostProvider(string name) => _context.HostProviders[name];
+    public IServiceProvider GetHostProvider(string name) => Lookup(_context.HostProviders, name);
 
     public IReadOnlyDictionary<string, HostConfig> GetHosts() => _context.Hosts;
 
@@ -511,6 +526,16 @@ public sealed class HostServiceResolver : IHostServiceResolver
     public async Task<HostConfig> AddHostAsync(HostRegistration registration, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(registration);
+
+        // Defense in depth behind the request validator: global safety is a hard ceiling for every caller.
+        var loosenings = registration.Safety.Loosenings(_context.Config);
+        if (loosenings.Count > 0)
+        {
+            throw AppException.BadRequest(
+                "Invalid request",
+                loosenings.Select(l => new ValidationIssue($"safetyOverrides.{l.Field}", l.Message)).ToList());
+        }
+
         await _addGate.WaitAsync(ct);
         try
         {
@@ -541,5 +566,33 @@ public sealed class HostServiceResolver : IHostServiceResolver
 
     private bool Exists(string name) => _context.Hosts.Keys.Any(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>An unknown host (e.g. a default host that is not registered) is a clear 404, never a 500.</summary>
+    private static T Lookup<T>(IReadOnlyDictionary<string, T> map, string name)
+    {
+        if (map.TryGetValue(name, out var value))
+        {
+            return value;
+        }
+
+        foreach (var (key, candidate) in map)
+        {
+            if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return candidate;
+            }
+        }
+
+        throw AppException.NotFound($"Host \"{name}\"");
+    }
+
     private static AppException Duplicate(string name) => AppException.Conflict($"A host named \"{name}\" already exists");
+}
+
+internal static partial class HostLog
+{
+    [LoggerMessage(EventId = 161, Level = LogLevel.Warning, Message = "Configured default host {Configured} is not registered in host_configs; using {Effective} as the default host")]
+    public static partial void ConfiguredDefaultNotStored(ILogger logger, string configured, string effective);
+
+    [LoggerMessage(EventId = 162, Level = LogLevel.Warning, Message = "Host {Host}: stored safety override {Field} would loosen the global settings and is ignored ({Reason})")]
+    public static partial void LooseningOverrideIgnored(ILogger logger, string host, string field, string reason);
 }

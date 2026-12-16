@@ -91,6 +91,29 @@ Applied only while the user table is empty. See [INSTALL.md](INSTALL.md#4-create
 | `QM_SELF_CONTAINER` | auto    | Name or ID of Quaymaster's container. Auto-detected from the environment (`/proc/self/mountinfo`, cgroup, hostname). Quaymaster protects its own container, Compose project, networks and volumes.                                                        |
 | `QM_REDACT_ALL_ENV` | `false` | Mask every environment value in API output (not just those that look secret).                                                                                                                                                                             |
 
+### Per-host safety overrides can only tighten
+
+With several Docker hosts, each host may carry safety overrides (`QM_HOST_<NAME>_READ_ONLY`, `_MANAGED_SCOPE`,
+`_VISIBLE_SCOPE`, `_PROTECTED`, `_SELF_CONTAINER`, or `safetyOverrides` on `POST /api/v1/system/hosts`). The global
+values above are a hard ceiling; an override can only make a host stricter:
+
+| Setting            | Allowed override                                                                                      |
+| ------------------ | ----------------------------------------------------------------------------------------------------- |
+| `QM_READ_ONLY`     | Turn read-only **on**. Turning it off while `QM_READ_ONLY=true` is refused.                           |
+| `QM_MANAGED_SCOPE` | Non-empty list whose every pattern lies within a global pattern (`web-api` or `web-*` within `web*`). |
+| `QM_VISIBLE_SCOPE` | Same rule as the managed scope.                                                                       |
+| `QM_PROTECTED`     | Must keep every global name; may add more.                                                            |
+
+The API answers a loosening override with `400 validation` (`details[].path` = `safetyOverrides.<field>`). Hosts stored
+before this rule (in `host_configs`), and `QM_HOST_*` variables, are not rewritten; when they would loosen the global
+settings the loosening member is ignored at start-up (the global value applies, protected names are merged) and a
+warning names the host and field. To make one host writable while others are read-only, leave `QM_READ_ONLY` off and set
+`QM_HOST_<NAME>_READ_ONLY=true` on the hosts that must stay read-only.
+
+The host list lives in the database (`host_configs`). Every `QM_HOSTS` entry that is not stored yet is added at start-up,
+so the configured default host always exists; stored rows (endpoint, overrides) are never overwritten from the
+environment. A request without `?host=` whose default host is not registered answers `404 not_found`.
+
 ## Sessions and streams
 
 | Variable                      | Default  | Range          | Notes                                                                                                      |

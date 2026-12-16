@@ -62,4 +62,36 @@ public sealed class QueryReaderHostTests
         Assert.Equal("primary", new QueryReader(_ => null).DefaultOnlyHost(resolver, "primary"));
         Assert.Equal("primary", new QueryReader(_ => "PRIMARY").DefaultOnlyHost(resolver, "primary"));
     }
+
+    [Fact]
+    public void A_request_without_host_is_404_when_the_default_host_is_not_registered()
+    {
+        // Regression: a default host missing from the registered hosts used to fall through to a dictionary lookup
+        // and answer 500 on every request that omitted ?host=.
+        var resolver = Substitute.For<IHostServiceResolver>();
+        resolver.GetHosts().Returns(new Dictionary<string, HostConfig>(StringComparer.Ordinal)
+        {
+            ["edge"] = null!
+        });
+
+        var error = Assert.Throws<AppException>(() => new QueryReader(_ => null).Host(resolver, "local"));
+
+        Assert.Equal(404, error.Status);
+        Assert.Equal(ErrorCode.NotFound, error.Code);
+        Assert.Contains("\"local\"", error.Message, StringComparison.Ordinal);
+        Assert.Contains("edge", error.Message, StringComparison.Ordinal);
+        Assert.Equal("edge", new QueryReader(_ => "edge").Host(resolver, "local"));
+    }
+
+    [Fact]
+    public void The_default_host_is_returned_in_its_registered_spelling()
+    {
+        var resolver = Substitute.For<IHostServiceResolver>();
+        resolver.GetHosts().Returns(new Dictionary<string, HostConfig>(StringComparer.Ordinal)
+        {
+            ["local"] = null!
+        });
+
+        Assert.Equal("local", new QueryReader(_ => null).Host(resolver, "Local"));
+    }
 }

@@ -12,22 +12,19 @@ internal sealed class HostConfigStore(IDbContextFactory<AppDbContext> factory) :
         "safety_visible_scope AS SafetyVisibleScope, safety_protected_names AS SafetyProtectedNames, safety_self_container AS SafetySelfContainer, " +
         "created_at AS CreatedAt FROM host_configs ORDER BY id";
 
-    public IReadOnlyList<StoredHost> LoadOrSeed(IReadOnlyList<StoredHost> seed)
+    public IReadOnlyList<StoredHost> LoadAndEnsure(IReadOnlyList<StoredHost> configured)
     {
-        ArgumentNullException.ThrowIfNull(seed);
+        ArgumentNullException.ThrowIfNull(configured);
         using var db = factory.CreateDbContext();
         using var tx = db.Database.BeginTransaction();
-        var rows = db.Database.SqlQueryRaw<HostConfigEntity>(Select).ToList();
-        if (rows.Count == 0 && seed.Count > 0)
-        {
-            foreach (var host in seed)
-            {
-                Insert(db, host);
-            }
 
-            rows = db.Database.SqlQueryRaw<HostConfigEntity>(Select).ToList();
+        // Every configured host is present afterwards; a stored row with the same name (case-insensitive) wins.
+        foreach (var host in configured)
+        {
+            Insert(db, host);
         }
 
+        var rows = db.Database.SqlQueryRaw<HostConfigEntity>(Select).ToList();
         tx.Commit();
         return [.. rows.Select(ToStored)];
     }
