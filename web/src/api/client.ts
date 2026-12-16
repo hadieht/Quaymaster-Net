@@ -46,12 +46,33 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
-function buildUrl(path: string, query?: RequestOptions['query']): string {
+/**
+ * The Docker host every request targets (sent as `?host=`). `null` means "let the server use its
+ * default host". Set by the host context (state/hostContext.tsx); read by query keys in hooks.ts.
+ */
+let activeHost: string | null = null;
+
+export function setActiveHost(host: string | null): void {
+  activeHost = host;
+}
+export function getActiveHost(): string | null {
+  return activeHost;
+}
+
+/**
+ * Endpoints that are not scoped to a Docker host: never send `?host=` to them.
+ * Registry credentials are one global table and the server only accepts its default host there.
+ */
+function isHostAgnostic(path: string): boolean {
+  return path.startsWith('/auth/') || path === '/system/hosts' || path.startsWith('/registries/credentials');
+}
+
+export function buildUrl(path: string, query?: RequestOptions['query']): string {
   const url = `${API_BASE}${path}`;
-  if (!query) return url;
   const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(query))
+  for (const [k, v] of Object.entries(query ?? {}))
     if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+  if (activeHost && !qs.has('host') && !isHostAgnostic(path)) qs.set('host', activeHost);
   const s = qs.toString();
   return s ? `${url}?${s}` : url;
 }

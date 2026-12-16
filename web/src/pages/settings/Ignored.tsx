@@ -5,10 +5,12 @@ import type { IgnoredEntry } from '@/api/types';
 import { Button, Card, CardHeader, DataTable, ErrorState, LoadingState, type Column } from '@/components/ui';
 import { dateTime } from '@/lib/format';
 import { useAuth } from '@/state/auth';
+import { useHostName } from '@/state/hostContext';
 
-/** Projects and containers hidden with "Stop monitoring", each with a Restore button (admin only). */
+/** Projects and containers hidden with "Stop monitoring" on the selected host, each with a Restore button (admin only). */
 export function IgnoredPanel() {
   const { isAdmin } = useAuth();
+  const { host } = useHostName();
   const list = useQuery(q.ignored());
   const invalidateDocker = useInvalidateDocker();
   const restore = useAction((id: number) => api.del(`/ignored/${id}`), {
@@ -58,7 +60,7 @@ export function IgnoredPanel() {
   return (
     <Card>
       <CardHeader
-        title="Ignored projects"
+        title={host ? `Ignored projects · ${host}` : 'Ignored projects'}
         description="Hidden from Quaymaster with “Stop monitoring”. Nothing was stopped, removed or modified; restoring makes them visible and manageable again."
       />
       {list.isLoading ? (

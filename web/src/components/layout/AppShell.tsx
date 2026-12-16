@@ -2,12 +2,16 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/cn';
-import { q } from '@/api/hooks';
-import { Icon, IconButton, Notice, type IconName } from '@/components/ui';
+import { q, useAddHost } from '@/api/hooks';
+import type { HostRegistrationRequest } from '@/api/types';
+import { Button, Icon, IconButton, Notice, type IconName } from '@/components/ui';
+import { HostDialog } from '@/components/ui/HostDialog';
 import { useAuth, useMode } from '@/state/auth';
 import { useTheme } from '@/state/theme';
 import { useLive } from '@/state/live';
+import { useHost } from '@/state/hostContext';
 import { ErrorBoundary } from './ErrorBoundary';
+import { HostSelector } from './HostSelector';
 
 /** Footer of the sidebar: product line and the running version (from the server, never hardcoded). */
 function SidebarFooter() {
@@ -85,12 +89,26 @@ function LiveDot() {
   );
 }
 
+/** Registers a host via POST /system/hosts, then switches the UI to it (the list is refetched first). */
+export function AddHostDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const addHost = useAddHost();
+  const { selectHost } = useHost();
+  const submit = async (req: HostRegistrationRequest) => {
+    await addHost.mutateAsync(req);
+    selectHost(req.name);
+  };
+  return <HostDialog open={open} onClose={onClose} onSubmit={submit} />;
+}
+
 export function AppShell() {
   const [open, setOpen] = useState(false);
+  const [addHostOpen, setAddHostOpen] = useState(false);
   const { session, logout } = useAuth();
   const { theme, toggle } = useTheme();
   const { mode } = useMode();
+  const { host } = useHost();
   const loc = useLocation();
+  const isAdmin = session?.user.role === 'admin';
 
   useEffect(() => setOpen(false), [loc.pathname]);
 
@@ -123,6 +141,20 @@ export function AppShell() {
               <IconButton icon="x" label="Close navigation" onClick={() => setOpen(false)} />
             </div>
             <NavList onNavigate={() => setOpen(false)} />
+            {isAdmin ? (
+              <div className="mt-auto px-2">
+                <Button
+                  icon="plus"
+                  className="w-full"
+                  onClick={() => {
+                    setOpen(false);
+                    setAddHostOpen(true);
+                  }}
+                >
+                  Add Host
+                </Button>
+              </div>
+            ) : null}
           </aside>
         </div>
       ) : null}
@@ -136,9 +168,17 @@ export function AppShell() {
             onClick={() => setOpen(true)}
             aria-expanded={open}
           />
-          <div className="lg:hidden">
+          <div className="hidden sm:block lg:hidden">
             <Brand />
           </div>
+          <HostSelector />
+          {isAdmin ? (
+            <div className="hidden lg:block">
+              <Button size="sm" icon="plus" onClick={() => setAddHostOpen(true)}>
+                Add Host
+              </Button>
+            </div>
+          ) : null}
           <div className="ml-auto flex items-center gap-1 sm:gap-3">
             <LiveDot />
             <IconButton
@@ -168,12 +208,14 @@ export function AppShell() {
 
         <main id="main" tabIndex={-1} className="qm-scroll min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[1500px] p-4 sm:p-6">
-            <ErrorBoundary key={loc.pathname}>
+            {/* Re-keyed on host change: pages remount and read the new host's data. */}
+            <ErrorBoundary key={`${host ?? ''}|${loc.pathname}`}>
               <Outlet />
             </ErrorBoundary>
           </div>
         </main>
       </div>
+      {isAdmin ? <AddHostDialog open={addHostOpen} onClose={() => setAddHostOpen(false)} /> : null}
     </div>
   );
 }

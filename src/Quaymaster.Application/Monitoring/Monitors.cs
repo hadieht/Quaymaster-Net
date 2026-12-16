@@ -68,7 +68,9 @@ public interface IMonitorSettingsService
 
 /// <summary>
 /// Background monitors (spec 8): they only EMIT notification events; de-duplication and delivery belong to the
-/// notification service, and a failing channel never reaches back here. Settings are stored in the <c>kv</c> table.
+/// notification service, and a failing channel never reaches back here. Settings are stored per host in the <c>kv</c>
+/// table under <c>monitor.settings:{host}</c>; a host without its own key reads the legacy global
+/// <c>monitor.settings</c> value, so installs from before multi-host keep their thresholds.
 /// This phase covers the container/host monitors (died, unhealthy, OOM, restart loop, CPU, memory, disk); update and
 /// maintenance monitors arrive with their services.
 /// </summary>
@@ -80,9 +82,15 @@ public sealed partial class Monitors(
     Broadcaster<DockerEventRecord> events,
     Broadcaster<StatsSampleEvent> samples,
     TimeProvider time,
-    ILogger<Monitors> log) : IMonitorSettingsService, IQMBackgroundTask
+    ILogger<Monitors> log,
+    string host) : IMonitorSettingsService, IQMBackgroundTask
 {
+    /// <summary>Legacy single-host key; read only as a fallback when a host has no settings of its own.</summary>
     public const string SettingsKey = "monitor.settings";
+
+    public static string HostSettingsKey(string host) => $"{SettingsKey}:{host}";
+
+    private readonly string _key = HostSettingsKey(host);
 
     public static readonly MonitorSettingsDto Defaults = new(true, 10, 5L * 1024 * 1024 * 1024, 90, 90, 300, 5, 300, 60);
 
@@ -94,11 +102,11 @@ public sealed partial class Monitors(
     private readonly Dictionary<string, DateTimeOffset> _over = new(StringComparer.Ordinal);
     private MonitorSettingsDto _settings = Defaults;
 
-    public string Name => "monitors";
+    public string Name => $"monitors:{host}";
 
     public async Task<MonitorSettingsDto> GetAsync(CancellationToken ct)
     {
-        var raw = await kv.GetAsync(SettingsKey, ct);
+        var raw = await kv.GetAsync(_key, ct) ?? await kv.GetAsync(SettingsKey, ct);
         var s = Defaults;
         if (!string.IsNullOrEmpty(raw))
         {
@@ -138,13 +146,13 @@ public sealed partial class Monitors(
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(actor);
-        await kv.SetAsync(SettingsKey, JsonSerializer.Serialize(settings, Json), ct);
+        await kv.SetAsync(_key, JsonSerializer.Serialize(settings, Json), ct);
         lock (_gate)
         {
             _settings = settings;
         }
 
-        await audit.RecordAsync(new AuditRecord(actor.Name, "monitors.settings.put", AuditOutcome.Success, actor.Ip, "monitors", settings), ct);
+        await audit.RecordAsync(new AuditRecord(actor.Name, "monitors.settings.put", AuditOutcome.Success, actor.Ip, $"monitors:{host}", settings), ct);
         return settings;
     }
 

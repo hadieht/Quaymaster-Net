@@ -7,6 +7,46 @@ import type {
 
 export * from '@quaymaster/shared';
 
+/** One configured Docker host (`GET /system/hosts`). Counts are null when the host is unreachable. */
+export interface HostInfo {
+  name: string;
+  endpoint: string;
+  /** Reachability probed by the server on each request. */
+  docker: 'ok' | 'unreachable';
+  engineVersion: string;
+  apiVersion: string;
+  containersRunning: number | null;
+  containersTotal: number | null;
+  images: number | null;
+  cpus: number | null;
+  memoryTotal: number | null;
+  selfContainerId: string | null;
+  selfProject: string | null;
+}
+
+export interface HostsResponse {
+  hosts: HostInfo[];
+  /** The server's configured default host name. */
+  default: string;
+}
+
+/** Per-host safety overrides; an omitted member inherits the global setting. */
+export interface HostSafetyOverrides {
+  readOnly?: boolean;
+  managedScope?: string[];
+  visibleScope?: string[];
+  protectedNames?: string[];
+  selfContainer?: string;
+}
+
+/** Body of `POST /system/hosts`: registers a Docker host at runtime. */
+export interface HostRegistrationRequest {
+  name: string;
+  /** `unix:///path`, `tcp://host:port` or `docker://host:port`. */
+  endpoint: string;
+  safetyOverrides?: HostSafetyOverrides;
+}
+
 /** Redacted `docker inspect` output; the UI only reads what it renders. */
 export interface InspectData {
   Id: string;

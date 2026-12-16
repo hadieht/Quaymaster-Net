@@ -14,6 +14,8 @@ import { UpdateBadge } from '@/components/domain/badges';
 import { OperationModal } from '@/components/domain/OperationModal';
 import { ReclaimSummary, RemoveImageDialog } from '@/components/domain/StorageRemoval';
 import { ScopeNotice } from '@/components/layout/AppShell';
+import { HostBadge } from '@/components/layout/HostBadge';
+import { useHostScope } from '@/state/hostContext';
 import {
   Badge,
   Button,
@@ -53,7 +55,11 @@ export default function ImagesPage() {
   const toast = useToast();
   const invalidate = useInvalidateDocker();
   const images = useQuery(q.images());
-  const updates = useQuery(q.updates());
+  // Update detection and image cleanup are default-host-only on the server (400 for other hosts).
+  const scope = useHostScope();
+  const updates = useQuery({ ...q.updates(), enabled: scope === 'default' });
+  const defaultOnlyReason =
+    scope === 'default' ? null : 'Update checks and cleanup run on the default host only.';
   const staged = useQuery(q.staged());
   const [filter, setFilter] = useState<Filter>('all');
   const [search, setSearch] = useState('');
@@ -245,15 +251,20 @@ export default function ImagesPage() {
         description="Pulling only downloads and stages an image. Deploying it is a separate, planned step under Maintenance."
         actions={
           <>
+            <HostBadge />
             <Button
               icon="refresh"
               loading={check.isPending}
-              disabledReason={writeBlock}
+              disabledReason={writeBlock ?? defaultOnlyReason}
               onClick={() => check.mutate(undefined)}
             >
               Check for updates
             </Button>
-            <Button icon="trash" disabledReason={writeBlock} onClick={() => setCleanupOpen(true)}>
+            <Button
+              icon="trash"
+              disabledReason={writeBlock ?? defaultOnlyReason}
+              onClick={() => setCleanupOpen(true)}
+            >
               Clean up…
             </Button>
           </>

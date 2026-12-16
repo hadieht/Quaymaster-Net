@@ -18,6 +18,8 @@ import {
   StatCard,
 } from '@/components/ui';
 import { ScopeNotice } from '@/components/layout/AppShell';
+import { DefaultHostOnly, HostBadge } from '@/components/layout/HostBadge';
+import { useHostName, useHostScope } from '@/state/hostContext';
 import { countContainers, needsAttention } from '@/lib/attention';
 import { bytes, dateTime, duration, percent, relativeTime } from '@/lib/format';
 import { rangeOptions, selectionToWindow, spanLabel, type TimeWindow } from '@/lib/chartWindow';
@@ -64,7 +66,13 @@ export default function Dashboard() {
   const host = useQuery(q.host());
   const df = useQuery(q.df());
   const info = useQuery(q.info());
-  const updates = useQuery(q.updates());
+  // Every query is host-scoped (?host= + host key; the page remounts on a switch). Update detection and
+  // schedules are default-host-only on the server, so they are not requested for other hosts.
+  const { host: hostName, defaultHost } = useHostName();
+  const shownHost = hostName ?? defaultHost;
+  const scope = useHostScope();
+  const onDefault = scope === 'default';
+  const updates = useQuery({ ...q.updates(), enabled: onDefault });
   const settings = useQuery(q.settings());
   const rangeChoices = useMemo(
     () => rangeOptions(settings.data?.retention.statsHours).filter((o) => o.minutes !== null),
@@ -88,7 +96,7 @@ export default function Dashboard() {
   };
   const visibleSpan = spanLabel((win ?? bounds).to - (win ?? bounds).from);
   const windowText = win ? `the selected ${visibleSpan}` : `the last ${spanLabel(rangeMinutes * 60_000)}`;
-  const schedules = useQuery(q.schedules());
+  const schedules = useQuery({ ...q.schedules(), enabled: onDefault });
   const runs = useQuery(q.runs(8));
   const events = useQuery(q.events(8));
 
@@ -123,7 +131,11 @@ export default function Dashboard() {
 
   return (
     <>
-      <PageHeader title="Dashboard" description="Health of this Docker host at a glance." />
+      <PageHeader
+        title="Dashboard"
+        description={`Health of ${shownHost ? `Docker host ${shownHost}` : 'this Docker host'} at a glance.`}
+        actions={<HostBadge />}
+      />
       <ScopeNotice />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
@@ -178,7 +190,7 @@ export default function Dashboard() {
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <Card>
           <CardHeader
-            title="Host"
+            title={shownHost ? `Host: ${shownHost}` : 'Host'}
             description={
               info.data
                 ? `${info.data.OperatingSystem ?? ''} · Docker ${info.data.ServerVersion ?? ''}`
@@ -340,8 +352,12 @@ export default function Dashboard() {
         </Section>
 
         <Section title="Updates" description="Available and staged image updates" to="/images">
-          {updates.isLoading ? (
+          {scope === 'other' ? (
+            <DefaultHostOnly what="Update detection" />
+          ) : updates.isPending ? (
             <LoadingState rows={2} />
+          ) : updates.error ? (
+            <ErrorState error={updates.error} onRetry={() => void updates.refetch()} />
           ) : pending.length === 0 ? (
             <EmptyState icon="check" title="Everything is up to date">
               No newer images were found at the last check
@@ -371,8 +387,12 @@ export default function Dashboard() {
           to="/maintenance"
           linkLabel="Maintenance"
         >
-          {schedules.isLoading ? (
+          {scope === 'other' ? (
+            <DefaultHostOnly what="Scheduled maintenance" />
+          ) : schedules.isPending ? (
             <LoadingState rows={2} />
+          ) : schedules.error ? (
+            <ErrorState error={schedules.error} onRetry={() => void schedules.refetch()} />
           ) : upcoming.length === 0 ? (
             <EmptyState icon="calendar" title="Nothing scheduled">
               Create a schedule on the Maintenance page to check or update images automatically.
