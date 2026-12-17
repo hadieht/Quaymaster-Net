@@ -43,32 +43,32 @@ check, answered with 403 `forbidden` for others; "logs" means the logs check.
 
 `details` is optional (validation issues, `expected` for confirmations, `requires` for volumes ...). Status and code:
 
-| Code                    | HTTP                             | Meaning                                                                                                  |
-| ----------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `validation`            | 400                              | Bad body, query or path value; unknown action.                                                           |
-| `unauthorized`          | 401                              | No or expired session (also for unknown `/api/` paths when not logged in).                               |
-| `forbidden`             | 403                              | Role or permission missing; invalid setup token; other admin's preview.                                  |
-| `csrf`                  | 403                              | `X-QM-CSRF` missing or wrong.                                                                            |
-| `origin`                | 403                              | `Origin` missing or not an allowed origin.                                                               |
-| `not_found`             | 404                              | Unknown resource, or unknown route (`Route not found`, also for a wrong method on a known route).        |
-| `conflict`              | 409                              | State conflict (name taken, preview missing/expired, nothing to update, another operation running, ...). |
+| Code                    | HTTP                             | Meaning                                                                                                                                                                                           |
+| ----------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `validation`            | 400                              | Bad body, query or path value; unknown action.                                                                                                                                                    |
+| `unauthorized`          | 401                              | No or expired session (also for unknown `/api/` paths when not logged in).                                                                                                                        |
+| `forbidden`             | 403                              | Role or permission missing; invalid setup token; other admin's preview.                                                                                                                           |
+| `csrf`                  | 403                              | `X-QM-CSRF` missing or wrong.                                                                                                                                                                     |
+| `origin`                | 403                              | `Origin` missing or not an allowed origin.                                                                                                                                                        |
+| `not_found`             | 404                              | Unknown resource, or unknown route (`Route not found`, also for a wrong method on a known route).                                                                                                 |
+| `conflict`              | 409                              | State conflict (name taken, preview missing/expired, nothing to update, another operation running, ...).                                                                                          |
 | `read_only`             | 409                              | `QM_READ_ONLY` / `QM_HOST_<NAME>_READ_ONLY` is set, or Quaymaster could not identify its own container on that host's daemon (not for a remote daemon that does not know Quaymaster's container). |
-| `out_of_scope`          | 409 (403 on `POST /images/pull`) | Target outside `QM_MANAGED_SCOPE`.                                                                       |
-| `self_protected`        | 409                              | Quaymaster itself, its project/volumes/networks, or a `QM_PROTECTED` name.                               |
-| `confirmation_required` | 409                              | Typed confirmation missing or wrong; `details.expected` holds the expected text.                         |
-| `blocked_drift`         | 409                              | Compose files differ from the running containers (redacted diff in `details`).                           |
-| `limited_capability`    | 409                              | The project's files are not trusted/readable; only start/stop/restart work.                              |
-| `ignored`               | 409                              | The target is on the "stopped monitoring" list.                                                          |
-| `unsupported`           | 409                              | For example standalone `recreate`, or a Compose-managed container sent to the standalone updater.        |
-| `approval_stale`        | 409                              | The plan changed since it was approved.                                                                  |
-| `window_closed`         | 409                              | The maintenance window is closed.                                                                        |
-| `insufficient_disk`     | 409 or 507                       | Not enough (or unknown) free space before/while pulling.                                                 |
-| `rate_limited`          | 429                              | Login/setup budget, hash queue, or SSE stream limit; `Retry-After` header where applicable.              |
-| `compose_failed`        | 422 or 502                       | `docker compose` failed or returned unusable output.                                                     |
-| `registry_error`        | 502                              | The registry or the daemon's pull failed.                                                                |
-| `docker_unavailable`    | 503                              | The Docker daemon is not reachable.                                                                      |
-| `setup_required`        | n/a                              | Defined in the contract; not currently returned by any route.                                            |
-| `internal`              | 500                              | Unexpected error (message is generic; see the logs).                                                     |
+| `out_of_scope`          | 409 (403 on `POST /images/pull`) | Target outside `QM_MANAGED_SCOPE`.                                                                                                                                                                |
+| `self_protected`        | 409                              | Quaymaster itself, its project/volumes/networks, or a `QM_PROTECTED` name.                                                                                                                        |
+| `confirmation_required` | 409                              | Typed confirmation missing or wrong; `details.expected` holds the expected text.                                                                                                                  |
+| `blocked_drift`         | 409                              | Compose files differ from the running containers (redacted diff in `details`).                                                                                                                    |
+| `limited_capability`    | 409                              | The project's files are not trusted/readable; only start/stop/restart work.                                                                                                                       |
+| `ignored`               | 409                              | The target is on the "stopped monitoring" list.                                                                                                                                                   |
+| `unsupported`           | 409                              | For example standalone `recreate`, or a Compose-managed container sent to the standalone updater.                                                                                                 |
+| `approval_stale`        | 409                              | The plan changed since it was approved.                                                                                                                                                           |
+| `window_closed`         | 409                              | The maintenance window is closed.                                                                                                                                                                 |
+| `insufficient_disk`     | 409 or 507                       | Not enough (or unknown) free space before/while pulling.                                                                                                                                          |
+| `rate_limited`          | 429                              | Login/setup budget, hash queue, or SSE stream limit; `Retry-After` header where applicable.                                                                                                       |
+| `compose_failed`        | 422 or 502                       | `docker compose` failed or returned unusable output.                                                                                                                                              |
+| `registry_error`        | 502                              | The registry or the daemon's pull failed.                                                                                                                                                         |
+| `docker_unavailable`    | 503                              | The Docker daemon is not reachable.                                                                                                                                                               |
+| `setup_required`        | n/a                              | Defined in the contract; not currently returned by any route.                                                                                                                                     |
+| `internal`              | 500                              | Unexpected error (message is generic; see the logs).                                                                                                                                              |
 
 Unauthenticated requests to **unknown** `/api/` paths get 401 (authentication runs first); authenticated ones get 404.
 

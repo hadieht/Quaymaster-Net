@@ -82,14 +82,14 @@ Applied only while the user table is empty. See [INSTALL.md](INSTALL.md#4-create
 
 ## Safety
 
-| Variable            | Default | Notes                                                                                                                                                                                                                                                     |
-| ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `QM_READ_ONLY`      | `false` | No mutating Docker or Compose action is possible. Enforced in the mutation gateway (one choke point), not in individual routes. Quaymaster also forces read-only when it runs in a container and cannot identify itself.                                  |
-| `QM_MANAGED_SCOPE`  | empty   | Name globs (`media-*,web`; `*` and `?`, case-insensitive) of projects/containers that may be mutated. Empty means everything. Anything else is refused with `out_of_scope`. Includes the volumes, networks and containers an in-scope project references. |
-| `QM_VISIBLE_SCOPE`  | empty   | Read-side filter: resources whose names do not match are hidden from lists and lookups. Independent of `QM_MANAGED_SCOPE`; meant for demos and screenshots. The safety checks inside the update engine ignore it on purpose.                              |
-| `QM_PROTECTED`      | empty   | Name globs that are never mutated (reverse proxy, socket proxy).                                                                                                                                                                                          |
+| Variable            | Default | Notes                                                                                                                                                                                                                                                       |
+| ------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QM_READ_ONLY`      | `false` | No mutating Docker or Compose action is possible. Enforced in the mutation gateway (one choke point), not in individual routes. Quaymaster also forces read-only when it runs in a container and cannot identify itself.                                    |
+| `QM_MANAGED_SCOPE`  | empty   | Name globs (`media-*,web`; `*` and `?`, case-insensitive) of projects/containers that may be mutated. Empty means everything. Anything else is refused with `out_of_scope`. Includes the volumes, networks and containers an in-scope project references.   |
+| `QM_VISIBLE_SCOPE`  | empty   | Read-side filter: resources whose names do not match are hidden from lists and lookups. Independent of `QM_MANAGED_SCOPE`; meant for demos and screenshots. The safety checks inside the update engine ignore it on purpose.                                |
+| `QM_PROTECTED`      | empty   | Name globs that are never mutated (reverse proxy, socket proxy).                                                                                                                                                                                            |
 | `QM_SELF_CONTAINER` | auto    | Name or ID of Quaymaster's container. Auto-detected from the environment (`/proc/self/mountinfo`, cgroup, hostname). Quaymaster protects its own container, Compose project, networks and volumes. See [Self-detection per host](#self-detection-per-host). |
-| `QM_REDACT_ALL_ENV` | `false` | Mask every environment value in API output (not just those that look secret).                                                                                                                                                                             |
+| `QM_REDACT_ALL_ENV` | `false` | Mask every environment value in API output (not just those that look secret).                                                                                                                                                                               |
 
 ### Per-host safety overrides can only tighten
 
@@ -121,7 +121,7 @@ Self-protection runs separately for every Docker host. On each host Quaymaster l
 2. Its full 64-hex container id from `/proc/self/mountinfo` or `/proc/self/cgroup`. That id exists only on the daemon
    Quaymaster runs on. If the host's daemon answers "no such container" (404), it is a different machine: self-protection
    does not apply there and the host is **not** made read-only (start-up logs `Host <name>: self-protection does not
-   apply (...)` at information level). A same-machine socket proxy (`tcp://socket-proxy:2375`) still finds the container
+apply (...)` at information level). A same-machine socket proxy (`tcp://socket-proxy:2375`) still finds the container
    and keeps full self-protection.
 3. Otherwise (no full id is available, or the daemon could not be asked, for example `docker_unavailable` or a socket
    proxy that forbids container inspection) the hostname is tried; when nothing matches, the host is read-only (fail
