@@ -2,7 +2,12 @@ using System.Text.RegularExpressions;
 
 namespace Quaymaster.Domain.Safety;
 
-/// <summary>Information about the Quaymaster process itself (RT-05).</summary>
+/// <summary>
+/// Information about the Quaymaster process itself (RT-05), as seen by one Docker daemon. <see cref="Failure"/> means
+/// "we run in a container on this daemon but could not identify it" (fail closed: read-only).
+/// <see cref="NotApplicableReason"/> means "Quaymaster's own container does not exist on this daemon" (a remote host):
+/// there is nothing to self-protect there, so it is not a failure.
+/// </summary>
 public sealed record SelfInfo(
     bool InContainer,
     string? ContainerId,
@@ -10,7 +15,8 @@ public sealed record SelfInfo(
     string? Project,
     IReadOnlyList<string> Networks,
     IReadOnlyList<string> Volumes,
-    string? Failure)
+    string? Failure,
+    string? NotApplicableReason = null)
 {
     public static readonly SelfInfo None = new(false, null, null, null, [], [], null);
 }

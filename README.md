@@ -353,7 +353,12 @@ the counters.
 reconnects.
 
 **Mutations are refused with `read_only` although `QM_READ_ONLY` is not set.** Quaymaster runs in a container and could not
-identify it (`QM_VISIBLE_SCOPE` may hide it). Set `QM_SELF_CONTAINER` to the container's name and keep it visible.
+identify it on that host's Docker daemon (`QM_VISIBLE_SCOPE` may hide it, or the daemon could not be asked). Set
+`QM_SELF_CONTAINER` to the container's name and keep it visible. This applies to the daemon Quaymaster runs on: a remote
+host (`tcp://`) that does not know Quaymaster's own container id is not made read-only (self-protection does not apply
+there; the log says `self-protection does not apply` at information level). A remote host is read-only only through its
+own configuration (`QM_READ_ONLY`, `QM_HOST_<NAME>_READ_ONLY`), or when an explicit `QM_HOST_<NAME>_SELF_CONTAINER` does
+not resolve on it.
 
 **A plan is blocked with `blocked_drift`.** The Compose files no longer match the running container (someone edited them, or
 an environment variable they use changed). Review the redacted diff, then either redeploy deliberately or revert the edit.

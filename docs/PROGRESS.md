@@ -614,3 +614,19 @@ name belong to the host), the native systemd install (needs root), reverse-proxy
 12. No published image exists although the original had one; README/INSTALL now say so.
 13. `tests/DebugDbInit/` still exists on disk (only `bin`/`obj` leftovers; T6d reported it removed). Ignored by git.
 14. The working tree had uncommitted edits by another worker in `NotificationService.cs` and `MaintenanceConfigApiTests.cs` when T9 started; T9 did not touch or commit them.
+
+## Remote-daemon self-detection fix (forge, 2026-12-17) — **COMPLETE**
+
+Symptom: a remote host reached through a `tcp://` socket proxy stayed read-only with `self-protection could not identify
+this container (hostname="…" does not match any container)` although `QM_READ_ONLY=false`. Cause: `SelfDetection.DetectAsync`
+resolved the local process's identity (mountinfo id, cgroup id, hostname) against every host's engine; on a remote daemon
+nothing can match, so the host failed closed.
+
+Fix (`SelfDetection.cs`, `SafetyPolicy.cs` `SelfInfo.NotApplicableReason`, `DockerBootstrap.cs` host-named log lines):
+explicit self container first (unchanged, still fails closed when it does not resolve); then the full 64-hex id from
+mountinfo/cgroup — a definite 404 means a different daemon, so `SelfInfo.None` with `NotApplicableReason` (no failure, not
+read-only); a daemon that cannot be asked (non-404 error) or a runtime without a full id keeps the old hostname step and
+fail-closed default. Same-machine socket proxies keep full self-protection (the id resolves through the proxy).
+
+Regression tests: `tests/Quaymaster.UnitTests/Security/SelfDetectionTests.cs` (15; the 5 remote-daemon tests fail on the
+pre-fix `SelfDetection.cs`, the other 10 pin the unchanged fail-closed behaviour).
