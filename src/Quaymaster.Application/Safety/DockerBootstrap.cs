@@ -16,7 +16,8 @@ public sealed partial class DockerBootstrap(
     SafetyPolicy policy,
     ISelfProbe probe,
     QmConfig config,
-    ILogger<DockerBootstrap> log)
+    ILogger<DockerBootstrap> log,
+    string host)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private volatile bool _ready;
@@ -65,7 +66,11 @@ public sealed partial class DockerBootstrap(
                 : [];
             if (self.Failure is not null)
             {
-                Log.SelfUnknown(log, self.Failure);
+                Log.SelfUnknown(log, host, self.Failure);
+            }
+            else if (self.NotApplicableReason is not null)
+            {
+                Log.SelfNotOnThisDaemon(log, host, self.NotApplicableReason);
             }
 
             _ready = true;
@@ -119,7 +124,10 @@ public sealed partial class DockerBootstrap(
 
     private static partial class Log
     {
-        [LoggerMessage(EventId = 100, Level = LogLevel.Warning, Message = "Running in a container but could not identify it ({Reason}); mutations are refused (fail closed)")]
-        public static partial void SelfUnknown(ILogger logger, string reason);
+        [LoggerMessage(EventId = 100, Level = LogLevel.Warning, Message = "Host {Host}: running in a container but could not identify it ({Reason}); mutations are refused (fail closed)")]
+        public static partial void SelfUnknown(ILogger logger, string host, string reason);
+
+        [LoggerMessage(EventId = 102, Level = LogLevel.Information, Message = "Host {Host}: self-protection does not apply ({Reason}); read-only follows only this host's configuration")]
+        public static partial void SelfNotOnThisDaemon(ILogger logger, string host, string reason);
     }
 }

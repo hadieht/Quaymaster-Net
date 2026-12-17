@@ -52,7 +52,7 @@ check, answered with 403 `forbidden` for others; "logs" means the logs check.
 | `origin`                | 403                              | `Origin` missing or not an allowed origin.                                                               |
 | `not_found`             | 404                              | Unknown resource, or unknown route (`Route not found`, also for a wrong method on a known route).        |
 | `conflict`              | 409                              | State conflict (name taken, preview missing/expired, nothing to update, another operation running, ...). |
-| `read_only`             | 409                              | `QM_READ_ONLY` is set (or Quaymaster could not identify its own container).                              |
+| `read_only`             | 409                              | `QM_READ_ONLY` / `QM_HOST_<NAME>_READ_ONLY` is set, or Quaymaster could not identify its own container on that host's daemon (not for a remote daemon that does not know Quaymaster's container). |
 | `out_of_scope`          | 409 (403 on `POST /images/pull`) | Target outside `QM_MANAGED_SCOPE`.                                                                       |
 | `self_protected`        | 409                              | Quaymaster itself, its project/volumes/networks, or a `QM_PROTECTED` name.                               |
 | `confirmation_required` | 409                              | Typed confirmation missing or wrong; `details.expected` holds the expected text.                         |

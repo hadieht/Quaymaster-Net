@@ -86,7 +86,11 @@ other class uses the mutating interfaces. In order:
    tag is shared with an out-of-scope or protected container is refused.
 4. **Self-protection.** Refuses actions on Quaymaster's own container, Compose project (per-service actions on its other
    services are allowed), volumes and networks, and on anything in `QM_PROTECTED` (409 `self_protected`). When Quaymaster runs
-   in a container and cannot identify itself, the policy fails closed to read-only.
+   in a container and cannot identify itself on a host's daemon, that host's policy fails closed to read-only. Detection
+   runs per host: a daemon that answers 404 for Quaymaster's full 64-hex container id (from mountinfo/cgroup) is a
+   different machine, where there is nothing of Quaymaster's to protect, so self-protection does not apply and the host is
+   not made read-only. Errors while asking the daemon, an explicit self container that does not resolve, and runtimes
+   without a full id still fail closed (see CONFIGURATION.md, "Self-detection per host").
 5. **Resolve, check, act by ID.** Names are resolved to full 64-hex IDs, the inspected object is checked, and the action is
    sent by ID, so a rename between check and act cannot redirect it.
 6. **Confirmation.** Remove, recreate, down, redeploy with force, cleanup and restore require a server-validated typed

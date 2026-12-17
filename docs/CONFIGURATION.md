@@ -88,7 +88,7 @@ Applied only while the user table is empty. See [INSTALL.md](INSTALL.md#4-create
 | `QM_MANAGED_SCOPE`  | empty   | Name globs (`media-*,web`; `*` and `?`, case-insensitive) of projects/containers that may be mutated. Empty means everything. Anything else is refused with `out_of_scope`. Includes the volumes, networks and containers an in-scope project references. |
 | `QM_VISIBLE_SCOPE`  | empty   | Read-side filter: resources whose names do not match are hidden from lists and lookups. Independent of `QM_MANAGED_SCOPE`; meant for demos and screenshots. The safety checks inside the update engine ignore it on purpose.                              |
 | `QM_PROTECTED`      | empty   | Name globs that are never mutated (reverse proxy, socket proxy).                                                                                                                                                                                          |
-| `QM_SELF_CONTAINER` | auto    | Name or ID of Quaymaster's container. Auto-detected from the environment (`/proc/self/mountinfo`, cgroup, hostname). Quaymaster protects its own container, Compose project, networks and volumes.                                                        |
+| `QM_SELF_CONTAINER` | auto    | Name or ID of Quaymaster's container. Auto-detected from the environment (`/proc/self/mountinfo`, cgroup, hostname). Quaymaster protects its own container, Compose project, networks and volumes. See [Self-detection per host](#self-detection-per-host). |
 | `QM_REDACT_ALL_ENV` | `false` | Mask every environment value in API output (not just those that look secret).                                                                                                                                                                             |
 
 ### Per-host safety overrides can only tighten
@@ -109,6 +109,26 @@ before this rule (in `host_configs`), and `QM_HOST_*` variables, are not rewritt
 settings the loosening member is ignored at start-up (the global value applies, protected names are merged) and a
 warning names the host and field. To make one host writable while others are read-only, leave `QM_READ_ONLY` off and set
 `QM_HOST_<NAME>_READ_ONLY=true` on the hosts that must stay read-only.
+
+### Self-detection per host
+
+Self-protection runs separately for every Docker host. On each host Quaymaster looks for its own container in this order:
+
+1. An explicit `QM_HOST_<NAME>_SELF_CONTAINER` (or a stored `safetyOverrides.selfContainer`). When it resolves, that
+   container (and its project, networks and volumes) is protected; when it does not, the host is read-only (fail closed),
+   because an explicit setting that matches nothing is a configuration error. A per-host value is only kept when it
+   differs from `QM_SELF_CONTAINER`.
+2. Its full 64-hex container id from `/proc/self/mountinfo` or `/proc/self/cgroup`. That id exists only on the daemon
+   Quaymaster runs on. If the host's daemon answers "no such container" (404), it is a different machine: self-protection
+   does not apply there and the host is **not** made read-only (start-up logs `Host <name>: self-protection does not
+   apply (...)` at information level). A same-machine socket proxy (`tcp://socket-proxy:2375`) still finds the container
+   and keeps full self-protection.
+3. Otherwise (no full id is available, or the daemon could not be asked, for example `docker_unavailable` or a socket
+   proxy that forbids container inspection) the hostname is tried; when nothing matches, the host is read-only (fail
+   closed) and start-up logs `Host <name>: running in a container but could not identify it`.
+
+Read-only on a remote host therefore comes only from `QM_READ_ONLY`, `QM_HOST_<NAME>_READ_ONLY`, or an unresolvable explicit
+self container, never from the fact that Quaymaster's own container lives on another machine.
 
 The host list lives in the database (`host_configs`). Every `QM_HOSTS` entry that is not stored yet is added at start-up,
 so the configured default host always exists; stored rows (endpoint, overrides) are never overwritten from the
