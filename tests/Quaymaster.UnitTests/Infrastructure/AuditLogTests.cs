@@ -65,6 +65,26 @@ public sealed class AuditLogTests
     }
 
     [Fact]
+    public async Task A_remote_host_log_stamps_its_docker_host_into_the_params()
+    {
+        var log = new AuditLog(_repository, _time, 365, host: "hadi-Precision-5540");
+
+        await log.RecordAsync(new AuditRecord("root", "image.remove", AuditOutcome.Success, null, "old:1", new { via = "single" }));
+        await log.RecordAsync(new AuditRecord("root", "cleanup.execute", AuditOutcome.Success));
+
+        JsonElement.Parse(_repository.Added[0].ParamsJson!).GetRawText().Should().Be("{\"via\":\"single\",\"dockerHost\":\"hadi-Precision-5540\"}");
+        JsonElement.Parse(_repository.Added[1].ParamsJson!).GetRawText().Should().Be("{\"dockerHost\":\"hadi-Precision-5540\"}");
+    }
+
+    [Fact]
+    public async Task The_default_host_log_is_unchanged()
+    {
+        await new AuditLog(_repository, _time, 365).RecordAsync(new AuditRecord("root", "image.remove", AuditOutcome.Success, null, "old:1", new { via = "single" }));
+
+        JsonElement.Parse(_repository.Added.Single().ParamsJson!).GetRawText().Should().Be("{\"via\":\"single\"}");
+    }
+
+    [Fact]
     public void The_Audit_Abstractions_Offer_No_Update_Or_Delete()
     {
         typeof(IAuditLog).GetMethods().Select(m => m.Name).Should().BeEquivalentTo(["RecordAsync", "PruneAsync"]);

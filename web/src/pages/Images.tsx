@@ -55,11 +55,11 @@ export default function ImagesPage() {
   const toast = useToast();
   const invalidate = useInvalidateDocker();
   const images = useQuery(q.images());
-  // Update detection and image cleanup are default-host-only on the server (400 for other hosts).
+  // Update detection is default-host-only on the server (400 for other hosts). Cleanup and removal work on every
+  // host; only the "expired rollback images" category is default-host-only (see CleanupDialog).
   const scope = useHostScope();
   const updates = useQuery({ ...q.updates(), enabled: scope === 'default' });
-  const defaultOnlyReason =
-    scope === 'default' ? null : 'Update checks and cleanup run on the default host only.';
+  const updatesOnlyReason = scope === 'default' ? null : 'Update checks run on the default host only.';
   const staged = useQuery(q.staged());
   const [filter, setFilter] = useState<Filter>('all');
   const [search, setSearch] = useState('');
@@ -255,16 +255,12 @@ export default function ImagesPage() {
             <Button
               icon="refresh"
               loading={check.isPending}
-              disabledReason={writeBlock ?? defaultOnlyReason}
+              disabledReason={writeBlock ?? updatesOnlyReason}
               onClick={() => check.mutate(undefined)}
             >
               Check for updates
             </Button>
-            <Button
-              icon="trash"
-              disabledReason={writeBlock ?? defaultOnlyReason}
-              onClick={() => setCleanupOpen(true)}
-            >
+            <Button icon="trash" disabledReason={writeBlock} onClick={() => setCleanupOpen(true)}>
               Clean up…
             </Button>
           </>
@@ -388,19 +384,37 @@ export default function ImagesPage() {
           }}
         />
       ) : null}
-      {cleanupOpen ? <CleanupDialog onClose={() => setCleanupOpen(false)} onDone={invalidate} /> : null}
+      {cleanupOpen ? (
+        <CleanupDialog
+          rollbackAvailable={scope === 'default'}
+          onClose={() => setCleanupOpen(false)}
+          onDone={invalidate}
+        />
+      ) : null}
       <OperationModal operationId={op?.id ?? null} title={op?.title ?? ''} onClose={() => setOp(null)} />
     </>
   );
 }
 
-function CleanupDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+/**
+ * `rollbackAvailable` is false on any host but the default one: rollback points and staged images are tracked for the
+ * default host only, so the server refuses `expired_rollback` elsewhere and the option is not offered.
+ */
+function CleanupDialog({
+  rollbackAvailable,
+  onClose,
+  onDone,
+}: {
+  rollbackAvailable: boolean;
+  onClose: () => void;
+  onDone: () => void;
+}) {
   const toast = useToast();
   const [cats, setCats] = useState<Record<CleanupCategory, boolean>>({
     dangling_images: true,
     unused_images: false,
     stopped_containers: false,
-    expired_rollback: true,
+    expired_rollback: rollbackAvailable,
   });
   const [minAge, setMinAge] = useState('24');
   const [preview, setPreview] = useState<CleanupPreview | null>(null);
@@ -414,7 +428,9 @@ function CleanupDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
     setError(null);
     setResult(null);
     try {
-      const categories = (Object.keys(cats) as CleanupCategory[]).filter((c) => cats[c]);
+      const categories = (Object.keys(cats) as CleanupCategory[]).filter(
+        (c) => cats[c] && (rollbackAvailable || c !== 'expired_rollback'),
+      );
       setPreview(
         await api.post<CleanupPreview>('/images/cleanup/preview', {
           categories,
@@ -469,14 +485,21 @@ function CleanupDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
               All unused images
             </Button>
           </div>
-          {(Object.keys(CATEGORY_LABEL) as CleanupCategory[]).map((c) => (
-            <Checkbox
-              key={c}
-              checked={cats[c]}
-              onChange={(v) => setCats({ ...cats, [c]: v })}
-              label={CATEGORY_LABEL[c]}
-            />
-          ))}
+          {(Object.keys(CATEGORY_LABEL) as CleanupCategory[])
+            .filter((c) => rollbackAvailable || c !== 'expired_rollback')
+            .map((c) => (
+              <Checkbox
+                key={c}
+                checked={cats[c]}
+                onChange={(v) => setCats({ ...cats, [c]: v })}
+                label={CATEGORY_LABEL[c]}
+              />
+            ))}
+          {rollbackAvailable ? null : (
+            <p className="text-xs text-muted">
+              Expired rollback images are cleaned up on the default host only.
+            </p>
+          )}
         </fieldset>
         <Field label="Minimum age (hours)" hint="Items newer than this are kept.">
           <Input

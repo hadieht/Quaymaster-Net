@@ -222,11 +222,16 @@ public static class DockerDependencyInjection
         hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IIgnoreStore>());
         hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IAuditReader>());
         hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IAuditRepository>());
+        // Which host this provider serves. Non-default hosts never act on the host-less rollback / staged rows, and
+        // their audit entries carry the host name in params as "dockerHost" (audit_log has no host column).
+        var identity = new HostIdentity(name, string.Equals(name, config.DefaultHost, StringComparison.OrdinalIgnoreCase));
+        hostServicesCollection.AddSingleton(identity);
         hostServicesCollection.AddSingleton<IAuditLog>(sp => new Quaymaster.Application.Audit.AuditLog(
             root.GetRequiredService<IAuditRepository>(),
             sp.GetRequiredService<TimeProvider>(),
             hostConfig.AuditRetentionDays,
-            root.GetRequiredService<Quaymaster.Domain.Redaction.Scrubber>()));
+            root.GetRequiredService<Quaymaster.Domain.Redaction.Scrubber>(),
+            identity.IsDefault ? null : identity.Name));
         hostServicesCollection.AddSingleton<IRunEnvironment, RunEnvironment>();
         hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IOperationManager>());
         hostServicesCollection.AddSingleton(_ => root.GetRequiredService<INotificationStore>());
@@ -283,7 +288,9 @@ public static class DockerDependencyInjection
         hostServicesCollection.AddSingleton(engine);
 
         // Per-host safety policy (same options but per-host guard)
-        var safetyPolicy = new SafetyPolicy(new SafetyOptions(hostSafety.ReadOnly, hostSafety.ManagedScope, hostSafety.VisibleScope, hostSafety.ProtectedNames));
+        // A host that is read-only only through its own override says so, instead of blaming QM_READ_ONLY.
+        var readOnlySource = hostSafety.ReadOnly && !config.ReadOnly ? $"read-only is set for host \"{name}\" (host safety override)" : null;
+        var safetyPolicy = new SafetyPolicy(new SafetyOptions(hostSafety.ReadOnly, hostSafety.ManagedScope, hostSafety.VisibleScope, hostSafety.ProtectedNames, readOnlySource));
         hostServicesCollection.AddSingleton(safetyPolicy);
 
         // Per-host Docker bootstrap (self-detection, Docker root, mount roots)

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Quaymaster.Application.Abstractions;
 using Quaymaster.Application.Auth;
 using Quaymaster.Application.Configuration;
 using Quaymaster.Application.Docker;
@@ -46,9 +47,18 @@ public sealed class ImageCleanupService(
     IDfMeasurer dfMeasurer,
     IReclaimMeasurer reclaim,
     QmConfig config,
-    TimeProvider time) : IImageCleanupService
+    TimeProvider time,
+    HostIdentity? host = null) : IImageCleanupService
 {
     public static readonly IReadOnlyList<string> AllCategories = ["dangling_images", "unused_images", "stopped_containers", "expired_rollback"];
+
+    /// <summary>
+    /// Categories on a host other than the default one: <c>expired_rollback</c> is decided by <c>rollback_points</c> /
+    /// <c>staged_images</c> rows that carry no host, so it is refused there (see <see cref="HostIdentity"/>).
+    /// </summary>
+    public static readonly IReadOnlyList<string> NonDefaultHostCategories = ["dangling_images", "unused_images", "stopped_containers"];
+
+    private readonly HostIdentity _host = host ?? HostIdentity.DefaultHost;
 
     private readonly PreviewStore<StoredPreview> _previews = new(time);
 
@@ -66,12 +76,17 @@ public sealed class ImageCleanupService(
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(actor);
-        IReadOnlyList<string> categories = request.Categories is { Count: > 0 } ? request.Categories : AllCategories;
+        IReadOnlyList<string> categories = request.Categories is { Count: > 0 } ? request.Categories : (_host.IsDefault ? AllCategories : NonDefaultHostCategories);
         foreach (var c in categories)
         {
             if (!AllCategories.Contains(c))
             {
                 throw AppException.BadRequest($"Unknown category \"{c}\"");
+            }
+
+            if (!_host.IsDefault && !NonDefaultHostCategories.Contains(c))
+            {
+                throw AppException.BadRequest($"Category \"{c}\" is available on the default host only: rollback points and staged images are not tracked per host");
             }
         }
 
@@ -350,6 +365,12 @@ public sealed class ImageCleanupService(
                         }
                         else if (kind == "tag")
                         {
+                            // defence in depth: a non-default host never produces tag candidates (category refused)
+                            if (!_host.IsDefault)
+                            {
+                                throw new SkipException("rollback/staged tags are cleaned up on the default host only");
+                            }
+
                             var rb = await rollback.GetAsync(reference, ct);
                             if (rb is not null && rb.ExpiresAt > now)
                             {
@@ -452,6 +473,13 @@ public sealed class ImageCleanupService(
             throw AppException.Conflict($"Refused: {sp}", ErrorCode.OutOfScope);
         }
 
+        // Rollback / staged tags are bookkept in host-less tables: only the default host may remove them (and release
+        // their rows). On any other host they are refused, and no rollback / staged row is ever written from here.
+        if (!_host.IsDefault && (tag is not null ? [tag] : tags).FirstOrDefault(ImageReferences.IsInternalTag) is { } internalTag)
+        {
+            throw AppException.Conflict($"Refused: {internalTag} is a rollback/staged tag; those are removed on the default host only");
+        }
+
         var all = (await engine.ListContainersAsync(ct)).Objects().Select(ContainerInfo.From).ToList();
         var now = Now;
         var retentionMs = (long)config.RollbackRetention.TotalMilliseconds;
@@ -509,8 +537,12 @@ public sealed class ImageCleanupService(
                 if (!wholeImage)
                 {
                     await images.RemoveAsync(tag!, ct);
-                    await rollback.ReleaseAsync(tag!, ct);
-                    await staged.DeleteAsync(tag!, ct);
+                    if (_host.IsDefault)
+                    {
+                        await rollback.ReleaseAsync(tag!, ct);
+                        await staged.DeleteAsync(tag!, ct);
+                    }
+
                     return new ReclaimRun<object?>(null, 0, 0); // untagging frees nothing (RT3-06)
                 }
 
@@ -524,7 +556,7 @@ public sealed class ImageCleanupService(
                     await images.RemoveAsync(id, ct);
                 }
 
-                foreach (var t in tags)
+                foreach (var t in _host.IsDefault ? tags : [])
                 {
                     await rollback.ReleaseAsync(t, ct);
                     await staged.DeleteAsync(t, ct);
