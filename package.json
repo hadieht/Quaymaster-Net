@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Quaymaster: self-hosted Docker dashboard — .NET 10 backend, unchanged React frontend",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=22"
   },
