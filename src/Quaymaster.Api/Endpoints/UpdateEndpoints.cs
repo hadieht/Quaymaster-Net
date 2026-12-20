@@ -89,23 +89,26 @@ public static class UpdateEndpoints
         });
 
         // ---- image cleanup: preview is mandatory -----------------------------------------------------------------------------
+        // Cleanup and single removals act on the ?host= daemon (default host when absent). Each host has its own cleanup
+        // services, preview store and safety policy, so a preview id from one host is unknown on another (409), and
+        // read-only follows that host's own configuration. Rollback / staged tags stay default-host-only (see ImageCleanupService).
         admin.MapPost("/images/cleanup/preview", async (HttpContext http, IValidator<CleanupPreviewBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var host = ReadDefaultOnlyHost(http, resolver, config);
+            var host = ReadHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await resolver.GetServices(host).ImageCleanup.PreviewAsync(new CleanupPreviewRequest(b.Categories, b.MinAgeHours, b.LabelFilter), http.ActorOf(), http.RequestAborted);
         });
 
         admin.MapPost("/images/cleanup/execute", async (HttpContext http, IValidator<ExecuteBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var host = ReadDefaultOnlyHost(http, resolver, config);
+            var host = ReadHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await resolver.GetServices(host).ImageCleanup.ExecuteAsync(b.PreviewId!, b.Confirm!, http.ActorOf(), http.RequestAborted);
         });
 
         admin.MapPost("/images/{reference}/remove", async (HttpContext http, string reference, IValidator<ImageRemoveBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var host = ReadDefaultOnlyHost(http, resolver, config);
+            var host = ReadHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await resolver.GetServices(host).ImageCleanup.RemoveImageAsync(Uri.UnescapeDataString(reference), b.Confirm!, b.Tag, http.ActorOf(), http.RequestAborted);
         });
@@ -113,28 +116,28 @@ public static class UpdateEndpoints
         // ---- volumes / networks / storage cleanup ----------------------------------------------------------------------------
         admin.MapPost("/storage/cleanup/preview", async (HttpContext http, IValidator<StoragePreviewBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var host = ReadDefaultOnlyHost(http, resolver, config);
+            var host = ReadHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await resolver.GetServices(host).StorageCleanup.PreviewAsync(new StoragePreviewRequest(b.Categories!, b.IncludeComposeProjectVolumes, b.MinAgeHours), http.ActorOf(), http.RequestAborted);
         });
 
         admin.MapPost("/storage/cleanup/execute", async (HttpContext http, IValidator<ExecuteBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var host = ReadDefaultOnlyHost(http, resolver, config);
+            var host = ReadHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await resolver.GetServices(host).StorageCleanup.ExecuteAsync(b.PreviewId!, b.Confirm!, http.ActorOf(), http.RequestAborted);
         });
 
         admin.MapPost("/volumes/{name}/remove", async (HttpContext http, string name, IValidator<VolumeRemoveBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var host = ReadDefaultOnlyHost(http, resolver, config);
+            var host = ReadHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await resolver.GetServices(host).StorageCleanup.RemoveVolumeAsync(name, b.Confirm!, b.AcknowledgeComposeProject == true, http.ActorOf(), http.RequestAborted);
         });
 
         admin.MapPost("/networks/{reference}/remove", async (HttpContext http, string reference, IValidator<ConfirmBody> validator, IHostServiceResolver resolver, QmConfig config) =>
         {
-            var host = ReadDefaultOnlyHost(http, resolver, config);
+            var host = ReadHost(http, resolver, config);
             var b = await StrictJsonBody.ReadAsync(http, validator);
             return await resolver.GetServices(host).StorageCleanup.RemoveNetworkAsync(reference, b.Confirm!, http.ActorOf(), http.RequestAborted);
         });
@@ -165,6 +168,15 @@ public static class UpdateEndpoints
     {
         var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
         var host = q.DefaultOnlyHost(resolver, config.DefaultHost);
+        q.ThrowIfInvalid();
+        return host;
+    }
+
+    /// <summary>Any registered host (validated <c>?host=</c>, default host when absent); an unknown host is 400.</summary>
+    private static string ReadHost(HttpContext http, IHostServiceResolver resolver, QmConfig config)
+    {
+        var q = new QueryReader(k => http.Request.Query[k].FirstOrDefault());
+        var host = q.Host(resolver, config.DefaultHost);
         q.ThrowIfInvalid();
         return host;
     }

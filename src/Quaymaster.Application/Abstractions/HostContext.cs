@@ -38,6 +38,18 @@ public interface IHostServiceResolver
     Task<HostConfig> AddHostAsync(HostRegistration registration, CancellationToken ct);
 }
 
+/// <summary>
+/// Which host a per-host service instance belongs to. <see cref="IsDefault"/> matters for state that is NOT stored per
+/// host yet: <c>rollback_points</c> and <c>staged_images</c> have no host column (rows are keyed by tag only, and the same
+/// pull on two hosts yields the same staged tag), so their retention cannot be attributed to a host. Only the default
+/// host, where maintenance runs, acts on those rows; services on any other host must never write them.
+/// </summary>
+public sealed record HostIdentity(string Name, bool IsDefault)
+{
+    /// <summary>Services built without a host (unit tests, single-host wiring) behave as the default host.</summary>
+    public static readonly HostIdentity DefaultHost = new("local", true);
+}
+
 /// <summary>A host to register at runtime (<c>POST /system/hosts</c>).</summary>
 public sealed record HostRegistration(string Name, string Endpoint, HostSafetyOverrides Safety);
 

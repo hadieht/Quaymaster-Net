@@ -128,7 +128,13 @@ apply (...)` at information level). A same-machine socket proxy (`tcp://socket-p
    closed) and start-up logs `Host <name>: running in a container but could not identify it`.
 
 Read-only on a remote host therefore comes only from `QM_READ_ONLY`, `QM_HOST_<NAME>_READ_ONLY`, or an unresolvable explicit
-self container, never from the fact that Quaymaster's own container lives on another machine.
+self container, never from the fact that Quaymaster's own container lives on another machine. The reason shown
+(`GET /system/mode?host=`, `409 read_only`) names its source: `QM_READ_ONLY is set` for the global switch,
+`read-only is set for host "<name>" (host safety override)` when only that host's override applies.
+
+Image and storage cleanup (and single image / volume / network removal) run on every host, each under its own safety
+settings. Only expired rollback / staged image cleanup stays on the default host: `rollback_points` and `staged_images` are
+not stored per host. Update checks and registry credentials stay default-host only.
 
 The host list lives in the database (`host_configs`). Every `QM_HOSTS` entry that is not stored yet is added at start-up,
 so the configured default host always exists; stored rows (endpoint, overrides) are never overwritten from the

@@ -159,6 +159,13 @@ an ignored project answers 409 `ignored`.
 
 All mutations are admin only.
 
+**Hosts.** Image cleanup, storage cleanup and the single `…/remove` routes below accept `?host=<name>` for any registered
+host (default host when absent; an unknown host is `400`). Each host has its own previews (a `previewId` from one host is a
+`409` on another) and its own read-only state (`409 read_only` names the host when only its override is set). The
+`expired_rollback` image category, and removing a `quaymaster-rollback/*` or `quaymaster-staged/*` tag, are default-host
+only (`400` / `409` elsewhere): rollback points and staged images are not tracked per host. On any other host the audit
+entry's params carry `dockerHost`. Update detection (`/updates*`) and registry credentials stay default-host only (`400`).
+
 - `GET /updates` → `{images:[{ref, state, reason, localDigest, remoteDigest, checkedAt, source, quarantined, usedBy[]}]}`; states
   `up_to_date|update_available|update_staged|local_only|pinned_digest|unknown`.
 - `POST /updates/check` → fresh registry lookups (allowed in read-only mode). `GET /updates/quarantine` → `{entries}`;

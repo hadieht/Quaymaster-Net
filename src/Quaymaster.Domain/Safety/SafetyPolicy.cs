@@ -35,11 +35,16 @@ public sealed record ContainerRef(string Id, string Name, string? Project);
 /// <summary>Names of volumes / networks / containers the resolved project config references.</summary>
 public sealed record ProjectRefs(IReadOnlyList<string> Volumes, IReadOnlyList<string> Networks, IReadOnlyList<string> Containers);
 
+/// <param name="ReadOnlySource">
+/// Why <paramref name="ReadOnly"/> is set, in plain words (shown to the user). Null means the global setting
+/// (<c>QM_READ_ONLY</c>); a per-host override names its host instead, so the UI never blames the global switch.
+/// </param>
 public sealed record SafetyOptions(
     bool ReadOnly,
     IReadOnlyList<string> Scope,
     IReadOnlyList<string> VisibleScope,
-    IReadOnlyList<string> ProtectedNames);
+    IReadOnlyList<string> ProtectedNames,
+    string? ReadOnlySource = null);
 
 /// <summary>
 /// The safety policy: read-only mode, managed scope (QM_MANAGED_SCOPE) and self-protection. Pure: no I/O. The
@@ -74,7 +79,7 @@ public sealed class SafetyPolicy(SafetyOptions options)
         {
             if (options.ReadOnly)
             {
-                return "QM_READ_ONLY is set";
+                return options.ReadOnlySource ?? "QM_READ_ONLY is set";
             }
 
             var self = Self;

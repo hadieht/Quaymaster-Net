@@ -11,7 +11,6 @@ import {
 } from '@/components/domain/StorageRemoval';
 import { ScopeNotice } from '@/components/layout/AppShell';
 import { HostBadge } from '@/components/layout/HostBadge';
-import { useHostScope } from '@/state/hostContext';
 import {
   Badge,
   Button,
@@ -43,8 +42,7 @@ export default function StoragePage() {
   const toast = useToast();
   const invalidate = useInvalidateDocker();
   const writeBlock = gate();
-  // Volume/network cleanup is default-host-only on the server (400 for other hosts).
-  const scope = useHostScope();
+  // Volume/network cleanup and removal act on the selected host (each host has its own preview and read-only state).
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [delVolume, setDelVolume] = useState<VolumeSummary | null>(null);
   const [delNetwork, setDelNetwork] = useState<NetworkSummary | null>(null);
@@ -243,13 +241,7 @@ export default function StoragePage() {
         actions={
           <>
             <HostBadge />
-            <Button
-              icon="trash"
-              disabledReason={
-                writeBlock ?? (scope === 'default' ? null : 'Cleanup runs on the default host only.')
-              }
-              onClick={() => setCleanupOpen(true)}
-            >
+            <Button icon="trash" disabledReason={writeBlock} onClick={() => setCleanupOpen(true)}>
               Clean up…
             </Button>
           </>
