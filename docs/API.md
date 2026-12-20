@@ -135,6 +135,10 @@ Unauthenticated requests to **unknown** `/api/` paths get 401 (authentication ru
   `blocked_drift` (with the redacted config of the drifted services) unless `applyDrift:true`. Recreating a service that
   others share a namespace or volumes with needs `confirmNamespaceProvider:true`. Limited projects support only
   `start|stop|restart`. While a maintenance run is active on the project, actions are refused (409).
+- Compose stacks are scoped per host (`?host=`). Only the host whose endpoint is the Compose socket (`QM_DOCKER_SOCKET` /
+  the `local` entry of `QM_HOSTS`) lists `QM_STACK_PATHS` stacks and runs `docker compose`. On any other host a project
+  comes only from that daemon's container labels, is `limited` with reason code `remote_host`, and `up|down|redeploy`
+  are 409 `limited_capability` (never run against the local daemon); `start|stop|restart` use that host's Engine API.
 - Project names are lower-case letters, digits, `_` and `-`, starting with a letter or digit (Compose's own rule); others are 400 `validation`.
 
 ## Images, volumes, networks (= original)

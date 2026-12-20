@@ -136,6 +136,12 @@ Image and storage cleanup (and single image / volume / network removal) run on e
 settings. Only expired rollback / staged image cleanup stays on the default host: `rollback_points` and `staged_images` are
 not stored per host. Update checks and registry credentials stay default-host only.
 
+Compose stacks belong to one host. `docker compose` always talks to the Compose socket (`QM_DOCKER_SOCKET`, or the
+`local` entry of `QM_HOSTS`, else the first entry) and reads files from Quaymaster's own disk, so `QM_STACK_PATHS` and
+same-path mounts apply only to the host with that endpoint. A remote host lists only the projects its own containers
+report; they are `limited` (reason `remote_host`): start, stop and restart work through that host's Engine API, while
+up, down, redeploy and the resolved configuration are refused with `409 limited_capability`.
+
 The host list lives in the database (`host_configs`). Every `QM_HOSTS` entry that is not stored yet is added at start-up,
 so the configured default host always exists; stored rows (endpoint, overrides) are never overwritten from the
 environment. A request without `?host=` whose default host is not registered answers `404 not_found`.

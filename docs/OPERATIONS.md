@@ -301,6 +301,10 @@ the path Docker recorded. Mount the directory into Quaymaster at the identical p
 the mount line to add); it is then trusted automatically (`QM_STACK_AUTO_MOUNTS`), or list its parent in `QM_STACK_PATHS`.
 Unlike the original, there is **no file-helper container** to show the configuration of unmounted projects.
 
+**Remote hosts.** Stack folders and the Compose CLI belong to the Docker host on Quaymaster's Compose socket. Projects on
+any other host come from that host's container labels only and are limited (reason `remote_host`, no mount hint): start,
+stop and restart work; up, down and redeploy are refused rather than run against the local daemon.
+
 **Stop monitoring.** On a project page choose _Stop monitoring_ and type the project name. The project disappears from
 lists, update checks, notifications, schedules and policies. Nothing is stopped, removed or modified. Restore it under
 Settings → Ignored projects (or `DELETE /api/v1/ignored/:id`). Standalone containers can be ignored the same way.
