@@ -13,6 +13,7 @@ export const REASON_TITLE: Record<ProjectReason['code'], string> = {
   unsafe_name: 'Project name is not usable',
   remote_include: 'Compose file includes remote content',
   duplicate_dir: 'Several projects share one folder',
+  remote_host: 'Project runs on a remote Docker host',
 };
 
 /** Copy-pasteable lines that make the project folder visible to Quaymaster. */

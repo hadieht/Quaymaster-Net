@@ -143,7 +143,8 @@ export type ReasonCode =
   | 'conflict'
   | 'unsafe_name'
   | 'remote_include'
-  | 'duplicate_dir';
+  | 'duplicate_dir'
+  | 'remote_host';
 
 export interface ProjectReason {
   code: ReasonCode;

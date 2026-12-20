@@ -211,7 +211,12 @@ public static class DockerDependencyInjection
         });
         // Shared (root-registered) services: resolve from the captured root provider, not from this host's sp.
         hostServicesCollection.AddSingleton(_ => root.GetRequiredService<Scrubber>());
-        hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IComposeCli>());
+        // Compose runs against QmConfig.DockerSocket with Quaymaster's local files: only the host on that socket may use
+        // it. Any other host gets a CLI that refuses (never falls through to the local daemon) and no stack folders.
+        var composeHost = ComposeHostScope.IsComposeHost(endpoint, config.DockerSocket);
+        hostServicesCollection.AddSingleton<IComposeCli>(_ => composeHost
+            ? root.GetRequiredService<IComposeCli>()
+            : new RemoteHostComposeCli(root.GetRequiredService<IComposeCli>(), name));
         hostServicesCollection.AddSingleton(_ => root.GetRequiredService<ISelfProbe>());
         hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IHostProbe>());
         hostServicesCollection.AddSingleton(_ => root.GetRequiredService<IEventStore>());
@@ -298,6 +303,11 @@ public static class DockerDependencyInjection
         hostServicesCollection.AddSingleton<IMutationGateway, MutationGateway>();
         hostServicesCollection.AddSingleton<IStackFiles>(sp =>
         {
+            if (!composeHost)
+            {
+                return new RemoteHostStackFiles(name);
+            }
+
             var bootstrap = sp.GetRequiredService<DockerBootstrap>();
             return new StackFiles(hostConfig, () => bootstrap.DockerRoot, () => bootstrap.MountRoots);
         });

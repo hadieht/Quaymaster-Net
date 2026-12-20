@@ -27,6 +27,12 @@ public sealed record DiscoveryInput(
 /// </summary>
 public static partial class ComposeDiscovery
 {
+    /// <summary>
+    /// Reason code of a project on a remote Docker host: its files live on that host, not on Quaymaster's disk, so it is
+    /// limited and no mount hint applies.
+    /// </summary>
+    public const string RemoteHostReason = "remote_host";
+
     public static string DeriveProjectName(string dir)
     {
         var baseName = Path.GetFileName(dir.TrimEnd('/')).ToLowerInvariant();
@@ -249,6 +255,7 @@ public static partial class ComposeDiscovery
                 .OrderBy(s => s.Name, StringComparer.Ordinal)
                 .ToList();
             var level = reasons.Count == 0 ? "full" : "limited";
+            var remote = reasons.Any(r => r.Code == RemoteHostReason);
             var refusal = policy.ProjectRefusal(name);
             result.Add(new ComposeProjectSummary(
                 name,
@@ -256,7 +263,7 @@ public static partial class ComposeDiscovery
                 [.. reasons.Select(r => r.Message).Distinct(StringComparer.Ordinal)],
                 Dedupe(reasons),
                 level == "full" ? "local" : "none",
-                level != "full" ? hint : null,
+                level != "full" && !remote ? hint : null,
                 workingDir,
                 projectFiles,
                 source,
